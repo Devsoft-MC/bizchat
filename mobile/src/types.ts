@@ -1,9 +1,17 @@
 export type Role = 'company_admin' | 'user';
 
 export type LoginInput = {
-  companySlug: string;
-  mobileNumber: string;
+  loginMethod: 'mobile' | 'username';
+  dialCode: string;
+  identifier: string;
   password: string;
+};
+
+export type LoginCompany = {
+  id: string;
+  name: string;
+  slug: string;
+  role: 'super_admin' | Role;
 };
 
 export type UserForm = {
@@ -12,6 +20,9 @@ export type UserForm = {
   employeeCode: string;
   jobTitle: string;
   mobileNumber: string;
+  username: string;
+  loginMethod: 'mobile' | 'username';
+  dialCode: string;
   countryCode: string;
   timezone: string;
   email: string;
@@ -20,7 +31,7 @@ export type UserForm = {
   departmentIds: string[];
 };
 
-export type UserEditForm = Omit<UserForm, 'password'>;
+export type UserEditForm = Omit<UserForm, 'password' | 'loginMethod' | 'dialCode' | 'username'>;
 
 export type Department = {
   id: string;
@@ -36,7 +47,8 @@ export type User = {
   last_name: string | null;
   employee_code: string | null;
   job_title: string | null;
-  mobile_number: string;
+  mobile_number: string | null;
+  username: string | null;
   country_code: string | null;
   timezone: string | null;
   email: string | null;
@@ -105,6 +117,24 @@ export type Company = {
   country: string | null;
   timezone: string;
   logo_url: string | null;
+};
+
+export type NewCompanyInput = {
+  name: string;
+  slug: string;
+  country: string;
+  timezone: string;
+  departments: string[];
+  admin: {
+    firstName: string;
+    lastName: string;
+    loginMethod: 'mobile' | 'username';
+    dialCode: string;
+    mobileNumber: string;
+    username: string;
+    email: string;
+    password: string;
+  };
 };
 
 export type DeviceType = 'web' | 'ios' | 'android';

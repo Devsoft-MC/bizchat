@@ -1,5 +1,5 @@
 [Unit]
-Description=LiveKit media server for BizChat
+Description=LiveKit media server for DevChat
 After=network-online.target
 Wants=network-online.target
 

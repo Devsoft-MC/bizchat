@@ -23,11 +23,15 @@ const createSchema = z.object({
   admin: z.object({
     firstName: z.string().trim().min(1).max(100),
     lastName: z.string().trim().max(100).optional(),
-    mobileNumber: z.string().trim().min(6).max(30),
+    mobileNumber: z.string().trim().min(6).max(30).optional(),
+    username: z.string().trim().min(3).max(50).regex(/^[a-zA-Z0-9._-]+$/).transform((value) => value.toLowerCase()).optional(),
     countryCode: z.string().trim().length(2).toUpperCase().optional(),
     timezone: z.string().trim().min(1).max(100).optional(),
     email: z.string().email().max(255).optional(),
     password: z.string().min(8).max(128)
+  }).refine((admin) => Boolean(admin.mobileNumber) !== Boolean(admin.username), {
+    message: 'Choose either a mobile number or a username',
+    path: ['mobileNumber']
   }),
   departments: z.array(z.string().trim().min(1).max(150)).max(50).default([])
 });
@@ -51,13 +55,14 @@ export function createCompaniesRouter(db) {
       const passwordHash = await bcrypt.hash(input.admin.password, 12);
       const adminResult = await client.query(
         `INSERT INTO users
-          (company_id, first_name, last_name, mobile_number, country_code, timezone,
+          (company_id, first_name, last_name, mobile_number, username, country_code, timezone,
            email, password_hash, role)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'company_admin')
-         RETURNING id, company_id, first_name, last_name, mobile_number, country_code,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'company_admin')
+         RETURNING id, company_id, first_name, last_name, mobile_number, username, country_code,
                    timezone, email, role, status, created_at`,
         [company.id, input.admin.firstName, input.admin.lastName ?? null,
-          normalizeMobileNumber(input.admin.mobileNumber), input.admin.countryCode ?? null,
+          input.admin.mobileNumber ? normalizeMobileNumber(input.admin.mobileNumber) : null,
+          input.admin.username ?? null, input.admin.countryCode ?? null,
           input.admin.timezone ?? input.timezone, input.admin.email ?? null, passwordHash]
       );
       const admin = adminResult.rows[0];

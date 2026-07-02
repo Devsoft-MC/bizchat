@@ -1,4 +1,4 @@
--- BizChat local development schema
+-- DevChat local development schema (legacy database identifier retained)
 -- Target database: bizchat_local
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -26,7 +26,8 @@ CREATE TABLE users (
   last_name TEXT,
   employee_code TEXT,
   job_title TEXT,
-  mobile_number TEXT NOT NULL,
+  mobile_number TEXT,
+  username TEXT,
   country_code TEXT CHECK (country_code IS NULL OR country_code ~ '^[A-Z]{2}$'),
   timezone TEXT,
   email TEXT,
@@ -42,7 +43,9 @@ CREATE TABLE users (
   deactivated_by UUID REFERENCES users(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT users_login_identity_required CHECK (mobile_number IS NOT NULL OR username IS NOT NULL),
   UNIQUE (company_id, mobile_number),
+  UNIQUE (company_id, username),
   UNIQUE (company_id, employee_code)
 );
 

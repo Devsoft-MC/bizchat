@@ -4,6 +4,7 @@ import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, 
 import {
   AudioLines,
   BriefcaseBusiness,
+  Building2,
   Bell,
   Check,
   ChevronLeft,
@@ -49,14 +50,27 @@ import {
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import CallRoom from './src/CallRoom';
 import { IncomingRingtone, stopCallToneAudio } from './src/CallTone';
-import { ApiError, changeUserPassword, createUser, downloadConversationAttachment, endCall, getCall, getCallSession, getConversationAttachmentAudioSource, getConversationMessages, getConversations, getCurrentCompany, getCurrentUser, getDepartments, getDirectoryUsers, getIncomingCall, getOrCreateDirectConversation, getUsers, login, markConversationRead, respondToCall, sendConversationMessage, startCall, updateUser, updateUserStatus, uploadConversationAttachment, uploadConversationAttachmentFromUri } from './src/api';
+import { ApiError, changeUserPassword, createCompany, createUser, downloadConversationAttachment, endCall, getCall, getCallSession, getConversationAttachmentAudioSource, getConversationMessages, getConversations, getCurrentCompany, getCurrentUser, getDepartments, getDirectoryUsers, getIncomingCall, getOrCreateDirectConversation, getUsers, login, markConversationRead, respondToCall, selectLoginCompany, sendConversationMessage, startCall, updateUser, updateUserStatus, uploadConversationAttachment, uploadConversationAttachmentFromUri } from './src/api';
 import { registerNativePushToken, unregisterNativePushToken } from './src/push-notifications';
 import { connectRealtime } from './src/realtime';
 import { sessionStorage } from './src/session-storage';
-import type { Call, CallSession, CallType, ChatMessage, Company, ConversationSummary, Department, DirectoryUser, LoginInput, User, UserEditForm, UserForm } from './src/types';
+import type { Call, CallSession, CallType, ChatMessage, Company, ConversationSummary, Department, DirectoryUser, LoginCompany, LoginInput, NewCompanyInput, User, UserEditForm, UserForm } from './src/types';
 
 const SESSION_KEY = 'bizchat_admin_token';
-const DEVELOPMENT_COMPANY_SLUG = 'icon';
+const DIAL_CODES = [
+  { country: 'Saudi Arabia', code: '+966' },
+  { country: 'India', code: '+91' },
+  { country: 'United Arab Emirates', code: '+971' },
+  { country: 'Bahrain', code: '+973' },
+  { country: 'Kuwait', code: '+965' },
+  { country: 'Oman', code: '+968' },
+  { country: 'Qatar', code: '+974' },
+  { country: 'United Kingdom', code: '+44' },
+  { country: 'United States / Canada', code: '+1' },
+  { country: 'Egypt', code: '+20' },
+  { country: 'Pakistan', code: '+92' },
+  { country: 'Philippines', code: '+63' },
+];
 
 function companyInitials(name?: string) {
   if (!name) return 'BC';
@@ -80,6 +94,9 @@ const emptyForm: UserForm = {
   employeeCode: '',
   jobTitle: '',
   mobileNumber: '',
+  username: '',
+  loginMethod: 'mobile',
+  dialCode: '+91',
   countryCode: '',
   timezone: '',
   email: '',
@@ -90,7 +107,7 @@ const emptyForm: UserForm = {
 
 type FieldName = keyof Pick<
   UserForm,
-  'firstName' | 'lastName' | 'employeeCode' | 'jobTitle' | 'mobileNumber' | 'countryCode' | 'timezone' | 'email' | 'password'
+  'firstName' | 'lastName' | 'employeeCode' | 'jobTitle' | 'mobileNumber' | 'username' | 'countryCode' | 'timezone' | 'email' | 'password'
 >;
 
 export default function App() {
@@ -144,7 +161,7 @@ export default function App() {
 }
 
 function AdminApp({ token, onLogout }: { token: string; onLogout: () => Promise<void> }) {
-  const [screen, setScreen] = useState<'users' | 'people' | 'create' | 'edit' | 'password'>('users');
+  const [screen, setScreen] = useState<'users' | 'people' | 'create' | 'company' | 'edit' | 'password'>('users');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [checkingRole, setCheckingRole] = useState(true);
@@ -167,6 +184,9 @@ function AdminApp({ token, onLogout }: { token: string; onLogout: () => Promise<
   if (screen === 'create') {
     return <CreateUserScreen token={token} onCreated={() => setScreen('users')} onBack={() => setScreen('users')} onLogout={onLogout} />;
   }
+  if (screen === 'company' && currentUser.role === 'super_admin') {
+    return <CreateCompanyScreen token={token} onCreated={() => setScreen('users')} onBack={() => setScreen('users')} onLogout={onLogout} />;
+  }
   if (screen === 'people') {
     return <PeopleDirectoryScreen token={token} onBack={() => setScreen('users')} onLogout={onLogout} />;
   }
@@ -180,6 +200,7 @@ function AdminApp({ token, onLogout }: { token: string; onLogout: () => Promise<
     <UserListScreen
       token={token}
       onCreate={() => setScreen('create')}
+      onOpenCompany={currentUser.role === 'super_admin' ? () => setScreen('company') : undefined}
       onPeople={() => setScreen('people')}
       onEdit={(user) => { setSelectedUser(user); setScreen('edit'); }}
       onLogout={onLogout}
@@ -200,29 +221,90 @@ function LoadingScreen() {
 
 function LoginScreen({ onAuthenticated }: { onAuthenticated: (token: string) => Promise<void> }) {
   const [values, setValues] = useState<LoginInput>({
-    companySlug: DEVELOPMENT_COMPANY_SLUG,
-    mobileNumber: '',
+    loginMethod: 'mobile',
+    dialCode: '+91',
+    identifier: '',
     password: '',
   });
+  const [companySelection, setCompanySelection] = useState<{ token: string; companies: LoginCompany[] } | null>(null);
+  const [selectingCompanyId, setSelectingCompanyId] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   async function handleLogin() {
-    if (!values.mobileNumber.trim() || values.password.length < 8) {
-      setError('Enter your mobile number and password.');
+    if (!values.identifier.trim() || values.password.length < 8) {
+      setError(`Enter your ${values.loginMethod === 'mobile' ? 'mobile number' : 'username'} and password.`);
       return;
     }
     setSubmitting(true);
     setError('');
     try {
       const session = await login(values);
-      await onAuthenticated(session.token);
+      if (session.requiresCompanySelection) {
+        setCompanySelection({ token: session.selectionToken, companies: session.companies });
+      } else {
+        await onAuthenticated(session.token);
+      }
     } catch (loginError) {
-      setError(loginError instanceof ApiError ? loginError.message : 'Unable to connect to BizChat.');
+      setError(loginError instanceof ApiError ? loginError.message : 'Unable to connect to DevChat.');
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleCompanySelection(company: LoginCompany) {
+    if (!companySelection) return;
+    setSelectingCompanyId(company.id);
+    setError('');
+    try {
+      const session = await selectLoginCompany(companySelection.token, company.id);
+      await onAuthenticated(session.token);
+    } catch (selectionError) {
+      setError(selectionError instanceof ApiError ? selectionError.message : 'The company could not be opened.');
+    } finally {
+      setSelectingCompanyId(null);
+    }
+  }
+
+  if (companySelection) {
+    return (
+      <SafeAreaView style={styles.loginPage}>
+        <View style={styles.loginInner}>
+          <View style={styles.loginBrandRow}>
+            <View style={styles.brandMark}><Text style={styles.brandMarkText}>BC</Text></View>
+            <View style={styles.flex}><Text style={styles.companyName}>DevChat</Text><Text style={styles.productLabel}>Company access</Text></View>
+          </View>
+          <View style={styles.loginHeading}>
+            <Text style={styles.screenTitle}>Choose your company</Text>
+            <Text style={styles.screenSubtitle}>Your account is active in more than one company. Choose where you want to continue.</Text>
+          </View>
+          <View style={styles.companyChoiceList}>
+            {companySelection.companies.map((company) => (
+              <Pressable
+                key={company.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Continue with ${company.name}`}
+                disabled={Boolean(selectingCompanyId)}
+                onPress={() => handleCompanySelection(company)}
+                style={({ pressed }) => [styles.companyChoiceCard, pressed && styles.pressed, selectingCompanyId && styles.disabled]}
+              >
+                <View style={styles.companyChoiceIcon}><Building2 size={20} color="#13795b" /></View>
+                <View style={styles.flex}>
+                  <Text style={styles.companyChoiceName}>{company.name}</Text>
+                  <Text style={styles.companyChoiceRole}>{company.role === 'super_admin' ? 'Super Admin' : company.role === 'company_admin' ? 'Company Admin' : 'User'}</Text>
+                </View>
+                {selectingCompanyId === company.id ? <ActivityIndicator size="small" color="#13795b" /> : <Text style={styles.companyChoiceArrow}>›</Text>}
+              </Pressable>
+            ))}
+          </View>
+          {error ? <FeedbackMessage type="error" message={error} /> : null}
+          <Pressable accessibilityRole="button" onPress={() => { setCompanySelection(null); setValues({ ...values, password: '' }); setError(''); }} style={({ pressed }) => [styles.backToLoginButton, pressed && styles.pressed]}>
+            <Text style={styles.backToLoginText}>Sign in with a different account</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
   }
 
   return (
@@ -234,24 +316,37 @@ function LoginScreen({ onAuthenticated }: { onAuthenticated: (token: string) => 
               <Text style={styles.brandMarkText}>BC</Text>
             </View>
             <View style={styles.flex}>
-              <Text style={styles.companyName}>BizChat</Text>
-              <Text style={styles.productLabel}>BizChat Administration</Text>
+              <Text style={styles.companyName}>DevChat</Text>
+              <Text style={styles.productLabel}>DevChat Administration</Text>
             </View>
           </View>
 
           <View style={styles.loginHeading}>
             <Text style={styles.screenTitle}>Admin sign in</Text>
-            <Text style={styles.screenSubtitle}>Use your administrator account to manage employees.</Text>
+            <Text style={styles.screenSubtitle}>Enter your account credentials. DevChat will open your company automatically.</Text>
           </View>
-
-          <Field
-            label="Mobile number"
-            value={values.mobileNumber}
-            onChangeText={(mobileNumber) => setValues({ ...values, mobileNumber })}
-            keyboardType="phone-pad"
-            autoCapitalize="none"
-            icon={<Phone size={18} color="#69737d" />}
-          />
+          <Text style={styles.inputLabel}>Sign in with</Text>
+          <View style={styles.segmentedControl}>
+            <Segment label="Mobile number" selected={values.loginMethod === 'mobile'} onPress={() => setValues({ ...values, loginMethod: 'mobile', identifier: '' })} />
+            <Segment label="Username" selected={values.loginMethod === 'username'} onPress={() => setValues({ ...values, loginMethod: 'username', identifier: '' })} />
+          </View>
+          {values.loginMethod === 'mobile' ? (
+            <PhoneIdentityField
+              label="Mobile number"
+              dialCode={values.dialCode}
+              onDialCodeChange={(dialCode) => setValues({ ...values, dialCode })}
+              value={values.identifier}
+              onChangeText={(identifier) => setValues({ ...values, identifier })}
+            />
+          ) : (
+            <Field
+              label="Username"
+              value={values.identifier}
+              onChangeText={(identifier) => setValues({ ...values, identifier })}
+              autoCapitalize="none"
+              icon={<Users size={18} color="#69737d" />}
+            />
+          )}
           <Field
             label="Password"
             value={values.password}
@@ -288,6 +383,7 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
   const [incomingCall, setIncomingCall] = useState<Call | null>(null);
   const [callSession, setCallSession] = useState<CallSession | null>(null);
   const [callBusy, setCallBusy] = useState(false);
+  const [answeringCallId, setAnsweringCallId] = useState<string | null>(null);
   const notificationSnapshot = useRef<Map<string, string | null>>(new Map());
   const notifiedMessageIds = useRef<Set<string>>(new Set());
   const notificationInitialized = useRef(false);
@@ -436,19 +532,23 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
     setCallBusy(true);
     const answeredCall = incomingCall;
     const callId = answeredCall.id;
-    setIncomingCall(null);
+    setAnsweringCallId(callId);
     try {
-      await stopCallToneAudio();
-      await new Promise((resolve) => setTimeout(resolve, 250));
       const call = await respondToCall(token, callId, 'accept');
+      await Promise.race([
+        stopCallToneAudio({ deactivate: false }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 400)),
+      ]);
       const displayName = [answeredCall.caller_first_name, answeredCall.caller_last_name].filter(Boolean).join(' ');
       setCallSession(await getCallSession(token, call.id, displayName));
+      setIncomingCall(null);
       setSelectedPerson(null);
     } catch (callError) {
       await endCall(token, callId, 'failed').catch(() => {});
       setIncomingCall(null);
       setError(callError instanceof ApiError ? callError.message : 'The call could not be answered.');
     } finally {
+      setAnsweringCallId(null);
       setCallBusy(false);
     }
   }
@@ -459,8 +559,8 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
     const callId = incomingCall.id;
     setIncomingCall(null);
     try {
-      await stopCallToneAudio();
       await respondToCall(token, callId, 'decline');
+      stopCallToneAudio().catch(() => {});
     } finally {
       setCallBusy(false);
     }
@@ -476,7 +576,7 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
   if (callSession) return <CallRoom session={callSession} onEnd={leaveCall} />;
 
   if (incomingCall) {
-    return <IncomingCallScreen call={incomingCall} busy={callBusy} onAnswer={answerIncomingCall} onDecline={declineIncomingCall} />;
+    return <IncomingCallScreen call={incomingCall} busy={callBusy} preserveAudioSession={answeringCallId === incomingCall.id} onAnswer={answerIncomingCall} onDecline={declineIncomingCall} />;
   }
 
   if (selectedPerson) {
@@ -491,7 +591,7 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
       if (Platform.OS !== 'web' || typeof Notification === 'undefined') return false;
       if (Notification.permission === 'default') await Notification.requestPermission();
       if (Notification.permission !== 'granted') return false;
-      new Notification('BizChat test alert', {
+      new Notification('DevChat test alert', {
         body: 'Chrome notifications are working for this browser.',
         tag: `bizchat-test-${Date.now()}`,
       });
@@ -507,7 +607,7 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
             <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
           </View>
           <View>
-            <Text style={styles.headerCompany}>{company?.name ?? 'BizChat'}</Text>
+            <Text style={styles.headerCompany}>{company?.name ?? 'DevChat'}</Text>
             <Text style={styles.headerSection}>People directory</Text>
           </View>
         </View>
@@ -587,11 +687,11 @@ function PeopleDirectoryScreen({ token, onBack, onLogout }: { token: string; onB
   );
 }
 
-function IncomingCallScreen({ call, busy, onAnswer, onDecline }: { call: Call; busy: boolean; onAnswer: () => void; onDecline: () => void }) {
+function IncomingCallScreen({ call, busy, preserveAudioSession, onAnswer, onDecline }: { call: Call; busy: boolean; preserveAudioSession: boolean; onAnswer: () => void; onDecline: () => void }) {
   const callerName = [call.caller_first_name, call.caller_last_name].filter(Boolean).join(' ') || 'Colleague';
   return (
     <View style={styles.incomingCallPage}>
-      <IncomingRingtone />
+      <IncomingRingtone preserveAudioSession={preserveAudioSession} />
       <View style={styles.incomingCallAvatar}><Text style={styles.incomingCallAvatarText}>{companyInitials(callerName)}</Text></View>
       <Text style={styles.incomingCallName}>{callerName}</Text>
       <Text style={styles.incomingCallType}>Incoming {call.call_type} call</Text>
@@ -1032,12 +1132,14 @@ function DirectChatScreen({ token, person, callBusy, onStartCall, onBack, onLogo
 function UserListScreen({
   token,
   onCreate,
+  onOpenCompany,
   onPeople,
   onEdit,
   onLogout,
 }: {
   token: string;
   onCreate: () => void;
+  onOpenCompany?: () => void;
   onPeople: () => void;
   onEdit: (user: User) => void;
   onLogout: () => Promise<void>;
@@ -1101,7 +1203,7 @@ function UserListScreen({
             <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
           </View>
           <View>
-            <Text style={styles.headerCompany}>{company?.name ?? 'BizChat'}</Text>
+            <Text style={styles.headerCompany}>{company?.name ?? 'DevChat'}</Text>
             <Text style={styles.headerSection}>User administration</Text>
           </View>
         </View>
@@ -1115,6 +1217,12 @@ function UserListScreen({
               <Text style={styles.screenSubtitle}>{users.length} account{users.length === 1 ? '' : 's'} in this company</Text>
             </View>
             <View style={styles.titleActions}>
+              {onOpenCompany ? (
+                <Pressable accessibilityRole="button" onPress={onOpenCompany} style={({ pressed }) => [styles.compactSecondaryButton, pressed && styles.pressed]}>
+                  <Building2 size={17} color="#13795b" />
+                  <Text style={styles.compactSecondaryText}>Open company</Text>
+                </Pressable>
+              ) : null}
               <Pressable accessibilityRole="button" onPress={onPeople} style={({ pressed }) => [styles.compactSecondaryButton, pressed && styles.pressed]}>
                 <MessageCircle size={17} color="#13795b" />
                 <Text style={styles.compactSecondaryText}>People</Text>
@@ -1161,7 +1269,7 @@ function UserListScreen({
                       </View>
                       <View style={styles.userIdentity}>
                         <Text style={styles.userName}>{fullName}</Text>
-                        <Text style={styles.userMeta}>{user.job_title || user.mobile_number}</Text>
+                        <Text style={styles.userMeta}>{user.job_title || user.mobile_number || `@${user.username}`}</Text>
                       </View>
                       <View style={[styles.statusBadge, isActive ? styles.statusBadgeActive : styles.statusBadgeInactive]}>
                         <Text style={[styles.statusText, isActive ? styles.statusTextActive : styles.statusTextInactive]}>{user.status}</Text>
@@ -1169,7 +1277,7 @@ function UserListScreen({
                     </View>
 
                     <View style={styles.userDetails}>
-                      {user.job_title ? <Text style={styles.userDetailText}>{user.mobile_number}</Text> : null}
+                      {user.job_title ? <Text style={styles.userDetailText}>{user.mobile_number || `@${user.username}`}</Text> : null}
                       <Text style={styles.userDetailText}>{user.department_names?.length ? user.department_names.join(', ') : 'No department'}</Text>
                       <Text style={styles.userDetailText}>{user.role === 'company_admin' ? 'Company admin' : user.role === 'super_admin' ? 'Super admin' : 'User'}</Text>
                     </View>
@@ -1238,7 +1346,7 @@ function EditUserScreen({
     lastName: user.last_name ?? '',
     employeeCode: user.employee_code ?? '',
     jobTitle: user.job_title ?? '',
-    mobileNumber: user.mobile_number,
+    mobileNumber: user.mobile_number ?? '',
     countryCode: user.country_code ?? '',
     timezone: user.timezone ?? '',
     email: user.email ?? '',
@@ -1282,7 +1390,7 @@ function EditUserScreen({
   function validateEditForm() {
     const nextErrors: Partial<Record<FieldName, string>> = {};
     if (!form.firstName.trim()) nextErrors.firstName = 'First name is required.';
-    if (!/^\+[1-9]\d{6,14}$/.test(form.mobileNumber.trim().replace(/[\s().-]/g, ''))) {
+    if (user.mobile_number && !/^\+[1-9]\d{6,14}$/.test(form.mobileNumber.trim().replace(/[\s().-]/g, ''))) {
       nextErrors.mobileNumber = 'Use international format, for example +966536547919.';
     }
     if (form.countryCode.trim() && !/^[A-Za-z]{2}$/.test(form.countryCode.trim())) nextErrors.countryCode = 'Use a two-letter code such as IN or SA.';
@@ -1314,7 +1422,7 @@ function EditUserScreen({
       <ScreenHeader>
         <View style={styles.headerIdentity}>
           <View style={styles.smallBrandMark}><Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text></View>
-          <View><Text style={styles.headerCompany}>{company?.name ?? 'BizChat'}</Text><Text style={styles.headerSection}>User administration</Text></View>
+          <View><Text style={styles.headerCompany}>{company?.name ?? 'DevChat'}</Text><Text style={styles.headerSection}>User administration</Text></View>
         </View>
         <View style={styles.headerActions}>
           <IconButton label="Back to users" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark />
@@ -1337,7 +1445,11 @@ function EditUserScreen({
                   <View style={styles.column}><Field label="Employee code" value={form.employeeCode} onChangeText={(value) => updateField('employeeCode', value)} autoCapitalize="characters" /></View>
                   <View style={styles.column}><Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#69737d" />} /></View>
                 </View>
-                <Field label="Mobile number with country code *" value={form.mobileNumber} onChangeText={(value) => updateField('mobileNumber', value)} keyboardType="phone-pad" error={fieldErrors.mobileNumber} icon={<Phone size={18} color="#69737d" />} />
+                {user.mobile_number ? (
+                  <Field label="Mobile number with country code *" value={form.mobileNumber} onChangeText={(value) => updateField('mobileNumber', value)} keyboardType="phone-pad" error={fieldErrors.mobileNumber} icon={<Phone size={18} color="#69737d" />} />
+                ) : (
+                  <View style={styles.fieldGroup}><Text style={styles.inputLabel}>Username</Text><View style={styles.readOnlyValue}><Text style={styles.readOnlyValueText}>@{user.username}</Text></View></View>
+                )}
                 <View style={styles.twoColumnRow}>
                   <View style={styles.column}><Field label="Work country code" value={form.countryCode} onChangeText={(value) => updateField('countryCode', value)} placeholder="IN" autoCapitalize="characters" maxLength={2} error={fieldErrors.countryCode} /></View>
                   <View style={styles.column}><Field label="Work timezone" value={form.timezone} onChangeText={(value) => updateField('timezone', value)} placeholder="Asia/Kolkata" autoCapitalize="none" error={fieldErrors.timezone} /></View>
@@ -1401,7 +1513,7 @@ function ChangePasswordScreen({ token, user, onBack, onDone, onLogout }: { token
   return (
     <View style={styles.flex}>
       <ScreenHeader>
-        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><KeyRound size={18} color="#202830" /></View><View><Text style={styles.headerCompany}>BizChat</Text><Text style={styles.headerSection}>Password management</Text></View></View>
+        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><KeyRound size={18} color="#202830" /></View><View><Text style={styles.headerCompany}>DevChat</Text><Text style={styles.headerSection}>Password management</Text></View></View>
         <View style={styles.headerActions}><IconButton label="Back to user details" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark /><IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark /></View>
       </ScreenHeader>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -1412,6 +1524,82 @@ function ChangePasswordScreen({ token, user, onBack, onDone, onLogout }: { token
           <Field label="Confirm new password *" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry={!showPassword} autoCapitalize="none" />
           <Text style={styles.passwordHint}>Use at least 8 characters. The new password takes effect immediately.</Text>
           <View style={styles.footerActions}><PrimaryButton label="Update password" loading={submitting} onPress={handleChangePassword} icon={<KeyRound size={18} color="#ffffff" />} /></View>
+        </View></ScrollView>
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
+  token: string;
+  onCreated: () => void;
+  onBack: () => void;
+  onLogout: () => Promise<void>;
+}) {
+  const [form, setForm] = useState<NewCompanyInput>({
+    name: '', slug: '', country: '', timezone: 'Asia/Riyadh', departments: [],
+    admin: { firstName: '', lastName: '', loginMethod: 'mobile', dialCode: '+966', mobileNumber: '', username: '', email: '', password: '' },
+  });
+  const [departmentText, setDepartmentText] = useState('Management');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  function updateCompany(field: keyof Omit<NewCompanyInput, 'admin' | 'departments'>, value: string) {
+    setForm((current) => ({ ...current, [field]: value }));
+  }
+  function updateAdmin(field: keyof NewCompanyInput['admin'], value: string) {
+    setForm((current) => ({ ...current, admin: { ...current.admin, [field]: value } }));
+  }
+
+  async function handleCreateCompany() {
+    const admin = form.admin;
+    const validIdentity = admin.loginMethod === 'mobile'
+      ? /^\d{6,14}$/.test(admin.mobileNumber.replace(/\D/g, '').replace(/^0+/, ''))
+      : /^[A-Za-z0-9._-]{3,50}$/.test(admin.username.trim());
+    if (!form.name.trim() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(form.slug.trim()) || !form.timezone.trim() || !admin.firstName.trim() || !validIdentity || admin.password.length < 8) {
+      setError('Complete the company, first admin login, and temporary password fields. The slug must use lowercase letters, numbers, or hyphens.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await createCompany(token, {
+        ...form,
+        departments: departmentText.split(',').map((item) => item.trim()).filter(Boolean),
+      });
+      onCreated();
+    } catch (createError) {
+      if (createError instanceof ApiError && createError.status === 401) await onLogout();
+      else setError(createError instanceof ApiError ? createError.message : 'The company could not be opened.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <View style={styles.flex}>
+      <ScreenHeader>
+        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><Building2 size={20} color="#202830" /></View><View><Text style={styles.headerCompany}>DevChat</Text><Text style={styles.headerSection}>Company administration</Text></View></View>
+        <View style={styles.headerActions}><IconButton label="Back to users" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark /><IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark /></View>
+      </ScreenHeader>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled"><View style={styles.formInner}>
+          <View style={styles.titleRow}><View style={styles.flex}><Text style={styles.screenTitle}>Open new company</Text><Text style={styles.screenSubtitle}>Create the company and its first Company Admin in one secure step.</Text></View></View>
+          {error ? <FeedbackMessage type="error" message={error} /> : null}
+          <SectionLabel icon={<Building2 size={17} color="#13795b" />} label="Company details" />
+          <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Company name *" value={form.name} onChangeText={(name) => { updateCompany('name', name); if (!form.slug) updateCompany('slug', name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }} /></View><View style={styles.column}><Field label="Company slug *" value={form.slug} onChangeText={(value) => updateCompany('slug', value.toLowerCase())} autoCapitalize="none" placeholder="acme-trading" /></View></View>
+          <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Country" value={form.country} onChangeText={(value) => updateCompany('country', value)} /></View><View style={styles.column}><Field label="Timezone *" value={form.timezone} onChangeText={(value) => updateCompany('timezone', value)} autoCapitalize="none" placeholder="Asia/Riyadh" /></View></View>
+          <Field label="Initial departments (comma separated)" value={departmentText} onChangeText={setDepartmentText} placeholder="Management, Sales, Operations" />
+
+          <SectionLabel icon={<ShieldCheck size={17} color="#13795b" />} label="First Company Admin" />
+          <View style={styles.twoColumnRow}><View style={styles.column}><Field label="First name *" value={form.admin.firstName} onChangeText={(value) => updateAdmin('firstName', value)} /></View><View style={styles.column}><Field label="Last name" value={form.admin.lastName} onChangeText={(value) => updateAdmin('lastName', value)} /></View></View>
+          <Text style={styles.inputLabel}>Admin login method</Text>
+          <View style={styles.segmentedControl}><Segment label="Mobile number" selected={form.admin.loginMethod === 'mobile'} onPress={() => setForm({ ...form, admin: { ...form.admin, loginMethod: 'mobile', username: '' } })} /><Segment label="Username" selected={form.admin.loginMethod === 'username'} onPress={() => setForm({ ...form, admin: { ...form.admin, loginMethod: 'username', mobileNumber: '' } })} /></View>
+          {form.admin.loginMethod === 'mobile' ? <PhoneIdentityField label="Admin mobile number *" dialCode={form.admin.dialCode} onDialCodeChange={(value) => updateAdmin('dialCode', value)} value={form.admin.mobileNumber} onChangeText={(value) => updateAdmin('mobileNumber', value)} /> : <Field label="Admin username *" value={form.admin.username} onChangeText={(value) => updateAdmin('username', value)} autoCapitalize="none" icon={<Users size={18} color="#69737d" />} />}
+          <Field label="Admin email" value={form.admin.email} onChangeText={(value) => updateAdmin('email', value)} keyboardType="email-address" autoCapitalize="none" icon={<Mail size={18} color="#69737d" />} />
+          <Field label="Temporary password *" value={form.admin.password} onChangeText={(value) => updateAdmin('password', value)} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color="#4d5964" /> : <Eye size={19} color="#4d5964" />} />} />
+          <View style={styles.footerActions}><PrimaryButton label="Open company" loading={submitting} onPress={handleCreateCompany} icon={<Building2 size={19} color="#ffffff" />} /></View>
         </View></ScrollView>
       </KeyboardAvoidingView>
     </View>
@@ -1476,8 +1664,11 @@ function CreateUserScreen({
   function validateForm() {
     const nextErrors: Partial<Record<FieldName, string>> = {};
     if (!form.firstName.trim()) nextErrors.firstName = 'First name is required.';
-    if (!/^\+[1-9]\d{6,14}$/.test(form.mobileNumber.trim().replace(/[\s().-]/g, ''))) {
-      nextErrors.mobileNumber = 'Use international format, for example +966536547919.';
+    if (form.loginMethod === 'mobile' && !/^\d{6,14}$/.test(form.mobileNumber.replace(/\D/g, '').replace(/^0+/, ''))) {
+      nextErrors.mobileNumber = 'Enter a valid mobile number.';
+    }
+    if (form.loginMethod === 'username' && !/^[A-Za-z0-9._-]{3,50}$/.test(form.username.trim())) {
+      nextErrors.username = 'Use 3–50 letters, numbers, dots, underscores, or hyphens.';
     }
     if (form.countryCode.trim() && !/^[A-Za-z]{2}$/.test(form.countryCode.trim())) {
       nextErrors.countryCode = 'Use a two-letter code such as IN or SA.';
@@ -1522,7 +1713,7 @@ function CreateUserScreen({
             <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
           </View>
           <View>
-            <Text style={styles.headerCompany}>{company?.name ?? 'BizChat'}</Text>
+            <Text style={styles.headerCompany}>{company?.name ?? 'DevChat'}</Text>
             <Text style={styles.headerSection}>User administration</Text>
           </View>
         </View>
@@ -1561,14 +1752,30 @@ function CreateUserScreen({
                 <Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#69737d" />} />
               </View>
             </View>
-            <Field
-              label="Mobile number with country code *"
-              value={form.mobileNumber}
-              onChangeText={(value) => updateField('mobileNumber', value)}
-              keyboardType="phone-pad"
-              error={fieldErrors.mobileNumber}
-              icon={<Phone size={18} color="#69737d" />}
-            />
+            <Text style={styles.inputLabel}>Login method</Text>
+            <View style={styles.segmentedControl}>
+              <Segment label="Mobile number" selected={form.loginMethod === 'mobile'} onPress={() => setForm({ ...form, loginMethod: 'mobile', username: '' })} />
+              <Segment label="Username" selected={form.loginMethod === 'username'} onPress={() => setForm({ ...form, loginMethod: 'username', mobileNumber: '' })} />
+            </View>
+            {form.loginMethod === 'mobile' ? (
+              <PhoneIdentityField
+                label="Mobile number *"
+                dialCode={form.dialCode}
+                onDialCodeChange={(dialCode) => setForm({ ...form, dialCode })}
+                value={form.mobileNumber}
+                onChangeText={(value) => updateField('mobileNumber', value)}
+                error={fieldErrors.mobileNumber}
+              />
+            ) : (
+              <Field
+                label="Username *"
+                value={form.username}
+                onChangeText={(value) => updateField('username', value)}
+                autoCapitalize="none"
+                error={fieldErrors.username}
+                icon={<Users size={18} color="#69737d" />}
+              />
+            )}
             <View style={styles.twoColumnRow}>
               <View style={styles.column}>
                 <Field
@@ -1667,6 +1874,39 @@ type FieldProps = React.ComponentProps<typeof TextInput> & {
   rightAction?: React.ReactNode;
 };
 
+function PhoneIdentityField({ label, dialCode, onDialCodeChange, value, onChangeText, error }: {
+  label: string;
+  dialCode: string;
+  onDialCodeChange: (value: string) => void;
+  value: string;
+  onChangeText: (value: string) => void;
+  error?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={styles.fieldGroup}>
+      <Text style={styles.inputLabel}>{label}</Text>
+      <View style={[styles.phoneInputRow, error && styles.inputShellError]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Select country calling code" onPress={() => setOpen(!open)} style={styles.dialCodeButton}>
+          <Text style={styles.dialCodeText}>{dialCode}</Text>
+          <Text style={styles.dialCodeChevron}>{open ? '▲' : '▼'}</Text>
+        </Pressable>
+        <TextInput accessibilityLabel={label.replace(' *', '')} value={value} onChangeText={onChangeText} keyboardType="phone-pad" placeholder="53 654 7919" placeholderTextColor="#89939d" style={styles.phoneNumberInput} />
+      </View>
+      {open ? (
+        <View style={styles.dialCodeMenu}>
+          {DIAL_CODES.map((item) => (
+            <Pressable key={`${item.country}-${item.code}`} onPress={() => { onDialCodeChange(item.code); setOpen(false); }} style={[styles.dialCodeOption, item.code === dialCode && styles.dialCodeOptionSelected]}>
+              <Text style={styles.dialCodeCountry}>{item.country}</Text><Text style={styles.dialCodeOptionCode}>{item.code}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {error ? <Text style={styles.fieldError}>{error}</Text> : null}
+    </View>
+  );
+}
+
 function Field({ label, error, icon, rightAction, style: _style, ...inputProps }: FieldProps) {
   return (
     <View style={styles.fieldGroup}>
@@ -1757,6 +1997,7 @@ const styles = StyleSheet.create({
   brandMarkText: { color: '#ffffff', fontSize: 20, fontWeight: '800', letterSpacing: 0 },
   companyName: { color: '#182129', fontSize: 17, fontWeight: '700', letterSpacing: 0 },
   productLabel: { color: '#69737d', fontSize: 13, marginTop: 3, letterSpacing: 0 },
+  companyCodeHelp: { color: '#69737d', fontSize: 12, lineHeight: 18, marginTop: -8, marginBottom: 18 },
   loginHeading: { marginBottom: 26 },
   screenTitle: { color: '#182129', fontSize: 25, lineHeight: 31, fontWeight: '700', letterSpacing: 0 },
   screenSubtitle: { color: '#69737d', fontSize: 14, lineHeight: 20, marginTop: 5, letterSpacing: 0 },
@@ -1766,6 +2007,24 @@ const styles = StyleSheet.create({
   inputShellError: { borderColor: '#b42318' },
   input: { flex: 1, minWidth: 0, height: 46, color: '#182129', fontSize: 15, paddingVertical: 0, letterSpacing: 0 },
   inputWithIcon: { paddingLeft: 10 },
+  companyChoiceList: { gap: 10, marginBottom: 18 },
+  companyChoiceCard: { minHeight: 68, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 8, backgroundColor: '#ffffff', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  companyChoiceIcon: { width: 40, height: 40, borderRadius: 8, backgroundColor: '#eef8f4', alignItems: 'center', justifyContent: 'center' },
+  companyChoiceName: { color: '#182129', fontSize: 15, fontWeight: '700' },
+  companyChoiceRole: { color: '#69737d', fontSize: 12, marginTop: 3 },
+  companyChoiceArrow: { color: '#13795b', fontSize: 28, lineHeight: 30 },
+  backToLoginButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
+  backToLoginText: { color: '#13795b', fontSize: 13, fontWeight: '700' },
+  phoneInputRow: { minHeight: 48, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', flexDirection: 'row', alignItems: 'center' },
+  dialCodeButton: { minHeight: 46, minWidth: 88, borderRightWidth: 1, borderRightColor: '#d8dee3', paddingHorizontal: 12, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center' },
+  dialCodeText: { color: '#182129', fontSize: 15, fontWeight: '700' },
+  dialCodeChevron: { color: '#69737d', fontSize: 9 },
+  phoneNumberInput: { flex: 1, minWidth: 0, height: 46, color: '#182129', fontSize: 15, paddingHorizontal: 13, paddingVertical: 0 },
+  dialCodeMenu: { borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', marginTop: 5, overflow: 'hidden' },
+  dialCodeOption: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#edf0f2' },
+  dialCodeOptionSelected: { backgroundColor: '#eef8f4' },
+  dialCodeCountry: { color: '#35414c', fontSize: 13 },
+  dialCodeOptionCode: { color: '#13795b', fontSize: 13, fontWeight: '700' },
   fieldError: { color: '#b42318', fontSize: 12, marginTop: 5, letterSpacing: 0 },
   iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   iconButtonDark: { borderWidth: 1, borderColor: '#57616a', borderRadius: 7 },

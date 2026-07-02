@@ -2,7 +2,8 @@ import { chromium } from 'playwright-core';
 
 const password = process.env.BIZCHAT_ADMIN_PASSWORD;
 const mobileNumber = process.env.BIZCHAT_ADMIN_MOBILE || '9995764088';
-const webUrl = process.env.BIZCHAT_WEB_URL || 'http://127.0.0.1:8081';
+const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
+const webUrl = process.env.BIZCHAT_WEB_URL || 'http://localhost:8081';
 
 const browser = await chromium.launch({
   executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -24,6 +25,8 @@ try {
     await page.getByLabel('Mobile number').fill(mobileNumber);
     await page.getByRole('textbox', { name: 'Password' }).fill(password);
     await page.getByRole('button', { name: 'Sign in' }).click();
+    const companyChoice = page.getByRole('button', { name: `Continue with ${companyName}` });
+    if (await companyChoice.isVisible()) await companyChoice.click();
     await page.getByText('Users', { exact: true }).waitFor();
 
     await page.getByText('Mrudul Chendran', { exact: true }).waitFor();

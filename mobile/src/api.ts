@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { fetch as expoFetch } from 'expo/fetch';
 import { File } from 'expo-file-system';
-import type { Call, CallSession, CallType, ChatMessage, Company, ConversationSummary, Department, DeviceType, DirectConversation, DirectoryUser, LoginInput, User, UserEditForm, UserForm } from './types';
+import type { Call, CallSession, CallType, ChatMessage, Company, ConversationSummary, Department, DeviceType, DirectConversation, DirectoryUser, LoginCompany, LoginInput, NewCompanyInput, User, UserEditForm, UserForm } from './types';
 
 const defaultApiUrl = Platform.OS === 'web'
   ? '/api'
@@ -35,7 +35,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, token?: st
       },
     });
   } catch {
-    throw new ApiError('Cannot reach the BizChat server. Check that the backend is running.', 0, 'network_error');
+    throw new ApiError('Cannot reach the DevChat server. Check that the backend is running.', 0, 'network_error');
   }
 
   const data = await response.json().catch(() => ({}));
@@ -55,9 +55,24 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, token?: st
 }
 
 export async function login(input: LoginInput) {
-  return apiRequest<{ token: string; user: User }>('/auth/login', {
+  return apiRequest<
+    | { requiresCompanySelection: false; token: string; user: User }
+    | { requiresCompanySelection: true; selectionToken: string; expiresIn: string; companies: LoginCompany[] }
+  >('/auth/login', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      identifier: input.loginMethod === 'mobile'
+        ? `${input.dialCode}${input.identifier.replace(/\D/g, '').replace(/^0+/, '')}`
+        : input.identifier.trim().toLowerCase(),
+      password: input.password,
+    }),
+  });
+}
+
+export async function selectLoginCompany(selectionToken: string, companyId: string) {
+  return apiRequest<{ token: string; user: User }>('/auth/select-company', {
+    method: 'POST',
+    body: JSON.stringify({ selectionToken, companyId }),
   });
 }
 
@@ -131,6 +146,30 @@ export async function getCurrentCompany(token: string) {
   return result.company;
 }
 
+export async function createCompany(token: string, input: NewCompanyInput) {
+  const admin = input.admin;
+  return apiRequest<{ company: Company; admin: User; departments: Department[] }>('/companies', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: input.name.trim(),
+      slug: input.slug.trim().toLowerCase(),
+      ...(input.country.trim() && { country: input.country.trim() }),
+      timezone: input.timezone.trim(),
+      departments: input.departments,
+      admin: {
+        firstName: admin.firstName.trim(),
+        ...(admin.lastName.trim() && { lastName: admin.lastName.trim() }),
+        ...(admin.loginMethod === 'mobile'
+          ? { mobileNumber: `${admin.dialCode}${admin.mobileNumber.replace(/\D/g, '').replace(/^0+/, '')}` }
+          : { username: admin.username.trim().toLowerCase() }),
+        ...(admin.email.trim() && { email: admin.email.trim().toLowerCase() }),
+        timezone: input.timezone.trim(),
+        password: admin.password,
+      },
+    }),
+  }, token);
+}
+
 export async function getUsers(token: string) {
   const result = await apiRequest<{ users: User[] }>('/users', {}, token);
   return result.users;
@@ -182,7 +221,7 @@ export async function uploadConversationAttachment(token: string, conversationId
       body: form,
     });
   } catch {
-    throw new ApiError('Cannot reach the BizChat server. Check your connection.', 0, 'network_error');
+    throw new ApiError('Cannot reach the DevChat server. Check your connection.', 0, 'network_error');
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(data?.error?.message || 'The file could not be uploaded.', response.status, data?.error?.code);
@@ -202,7 +241,7 @@ export async function uploadConversationAttachmentFromUri(token: string, convers
       body: form,
     });
   } catch {
-    throw new ApiError('Cannot reach the BizChat server. Check your connection.', 0, 'network_error');
+    throw new ApiError('Cannot reach the DevChat server. Check your connection.', 0, 'network_error');
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(data?.error?.message || 'The voice message could not be uploaded.', response.status, data?.error?.code);
@@ -241,7 +280,7 @@ export async function updateUser(token: string, userId: string, form: UserEditFo
     lastName: form.lastName.trim(),
     employeeCode: form.employeeCode.trim(),
     jobTitle: form.jobTitle.trim(),
-    mobileNumber: form.mobileNumber.trim(),
+    ...(form.mobileNumber.trim() && { mobileNumber: form.mobileNumber.trim() }),
     countryCode: form.countryCode.trim().toUpperCase(),
     timezone: form.timezone.trim(),
     email: form.email.trim().toLowerCase(),
@@ -269,7 +308,9 @@ export async function createUser(token: string, form: UserForm) {
     ...(form.lastName.trim() && { lastName: form.lastName.trim() }),
     ...(form.employeeCode.trim() && { employeeCode: form.employeeCode.trim() }),
     ...(form.jobTitle.trim() && { jobTitle: form.jobTitle.trim() }),
-    mobileNumber: form.mobileNumber.trim(),
+    ...(form.loginMethod === 'mobile'
+      ? { mobileNumber: `${form.dialCode}${form.mobileNumber.replace(/\D/g, '').replace(/^0+/, '')}` }
+      : { username: form.username.trim().toLowerCase() }),
     ...(form.countryCode.trim() && { countryCode: form.countryCode.trim().toUpperCase() }),
     ...(form.timezone.trim() && { timezone: form.timezone.trim() }),
     ...(form.email.trim() && { email: form.email.trim().toLowerCase() }),

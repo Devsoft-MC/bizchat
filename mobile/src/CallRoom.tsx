@@ -17,12 +17,13 @@ import type { CallRoomProps } from './CallRoom.types';
 
 registerGlobals();
 
-function CallStage({ session, onEnd }: CallRoomProps) {
+function CallStage({ session, onEnd, roomConnected }: CallRoomProps & { roomConnected: boolean }) {
   const tracks = useTracks([Track.Source.Camera]);
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
   const remoteParticipants = useRemoteParticipants();
   const [changingMedia, setChangingMedia] = useState(false);
-  const connected = remoteParticipants.length > 0;
+  const remoteConnected = remoteParticipants.length > 0;
+  const callActive = roomConnected || remoteConnected || session.call.status === 'ongoing';
   const remoteTrack = tracks.find((track) => isTrackReference(track) && track.participant.identity !== localParticipant.identity);
   const localTrack = tracks.find((track) => isTrackReference(track) && track.participant.identity === localParticipant.identity);
 
@@ -38,20 +39,20 @@ function CallStage({ session, onEnd }: CallRoomProps) {
 
   return (
     <View style={styles.page}>
-      {!connected && session.call.status === 'ringing' ? <OutgoingRingback /> : null}
+      {!callActive && session.call.status === 'ringing' ? <OutgoingRingback /> : null}
       <View style={styles.videoStage}>
         {remoteTrack && isTrackReference(remoteTrack) ? (
           <VideoTrack trackRef={remoteTrack} style={styles.remoteVideo} />
         ) : (
           <View style={styles.waiting}>
-            <ActivityIndicator color="#ffffff" />
-            <Text style={styles.waitingTitle}>{connected ? 'Connected' : session.call.status === 'ringing' ? 'Ringing…' : 'Connecting…'}</Text>
+            {!callActive ? <ActivityIndicator color="#ffffff" /> : null}
+            <Text style={styles.waitingTitle}>{callActive ? 'Connected' : session.call.status === 'ringing' ? 'Ringing…' : 'Connecting…'}</Text>
             <Text style={styles.waitingText}>{session.displayName}</Text>
           </View>
         )}
         {localTrack && isTrackReference(localTrack) ? <VideoTrack trackRef={localTrack} style={styles.localVideo} mirror /> : null}
-        <View style={[styles.callStatus, connected && styles.callStatusConnected]}>
-          <Text style={styles.callStatusText}>{connected ? 'Connected' : session.call.status === 'ringing' ? 'Ringing…' : 'Connecting…'}</Text>
+        <View style={[styles.callStatus, callActive && styles.callStatusConnected]}>
+          <Text style={styles.callStatusText}>{callActive ? 'Connected' : session.call.status === 'ringing' ? 'Ringing…' : 'Connecting…'}</Text>
         </View>
       </View>
       <View style={styles.controls}>
@@ -73,6 +74,7 @@ function CallStage({ session, onEnd }: CallRoomProps) {
 
 export default function CallRoom(props: CallRoomProps) {
   const [audioReady, setAudioReady] = useState(false);
+  const [roomConnected, setRoomConnected] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -104,9 +106,10 @@ export default function CallRoom(props: CallRoomProps) {
       audio
       video={props.session.call.call_type === 'video'}
       options={{ adaptiveStream: true, dynacast: true }}
+      onConnected={() => setRoomConnected(true)}
       onDisconnected={props.onEnd}
     >
-      <CallStage {...props} />
+      <CallStage {...props} roomConnected={roomConnected} />
     </LiveKitRoom>
   );
 }

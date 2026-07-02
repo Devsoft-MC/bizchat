@@ -11,9 +11,17 @@ import { authenticate } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
 const loginSchema = z.object({
-  companySlug: z.string().trim().min(2).max(80).toLowerCase(),
-  mobileNumber: z.string().trim().min(6).max(30),
+  identifier: z.string().trim().min(3).max(80).optional(),
+  mobileNumber: z.string().trim().min(6).max(30).optional(),
   password: z.string().min(8).max(128)
+}).refine((input) => Boolean(input.identifier || input.mobileNumber), {
+  message: 'Username or mobile number is required',
+  path: ['identifier']
+});
+
+const companySelectionSchema = z.object({
+  selectionToken: z.string().min(1),
+  companyId: z.string().uuid()
 });
 
 const loginLimiter = rateLimit({
@@ -28,42 +36,103 @@ function publicUser(user) {
   return safeUser;
 }
 
+async function createSession(db, user) {
+  await db.query('UPDATE users SET last_login_at = now(), updated_at = now() WHERE id = $1', [user.id]);
+  const token = jwt.sign(
+    { sub: user.id, companyId: user.company_id, role: user.role },
+    env.JWT_SECRET,
+    { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN }
+  );
+  return { token, tokenType: 'Bearer', expiresIn: env.JWT_EXPIRES_IN, user: publicUser(user) };
+}
+
 export function createAuthRouter(db) {
   const router = Router();
 
   router.post('/login', loginLimiter, validate(loginSchema), asyncHandler(async (request, response) => {
-    const { companySlug, mobileNumber, password } = request.body;
-    const normalizedMobileNumber = normalizeMobileNumber(mobileNumber);
+    const { password } = request.body;
+    const identifier = request.body.identifier ?? request.body.mobileNumber;
+    const isMobileLogin = Boolean(request.body.mobileNumber) || identifier.startsWith('+') || identifier.startsWith('00');
+    const normalizedIdentifier = isMobileLogin
+      ? normalizeMobileNumber(identifier)
+      : identifier.toLowerCase();
     const result = await db.query(
-      `SELECT u.*, c.slug AS company_slug, c.status AS company_status
+      `SELECT u.*, c.name AS company_name, c.slug AS company_slug, c.status AS company_status
        FROM users u
        JOIN companies c ON c.id = u.company_id
-       WHERE c.slug = $1 AND u.mobile_number = $2`,
-      [companySlug, normalizedMobileNumber]
+       WHERE (($2 = true AND u.mobile_number = $1) OR ($2 = false AND u.username = $1))
+       ORDER BY c.name`,
+      [normalizedIdentifier, isMobileLogin]
     );
-    const user = result.rows[0];
+    const passwordChecks = await Promise.all(
+      result.rows.map((user) => bcrypt.compare(password, user.password_hash))
+    );
+    const matchingUsers = result.rows.filter((_user, index) => passwordChecks[index]);
+    const activeUsers = matchingUsers.filter((user) => user.status === 'active' && user.company_status === 'active');
 
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-      throw new AppError(401, 'invalid_credentials', 'Invalid company, mobile number, or password');
+    if (!matchingUsers.length) {
+      throw new AppError(401, 'invalid_credentials', 'Invalid username/mobile number or password');
     }
-    if (user.status !== 'active' || user.company_status !== 'active') {
+    if (!activeUsers.length) {
       throw new AppError(403, 'account_inactive', 'The user or company account is not active');
     }
 
-    await db.query('UPDATE users SET last_login_at = now(), updated_at = now() WHERE id = $1', [user.id]);
-    const token = jwt.sign(
-      { sub: user.id, companyId: user.company_id, role: user.role },
-      env.JWT_SECRET,
-      { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN }
-    );
+    if (activeUsers.length === 1) {
+      response.json({ requiresCompanySelection: false, ...(await createSession(db, activeUsers[0])) });
+      return;
+    }
 
-    response.json({ token, tokenType: 'Bearer', expiresIn: env.JWT_EXPIRES_IN, user: publicUser(user) });
+    const choices = activeUsers.map((user) => ({ userId: user.id, companyId: user.company_id }));
+    const selectionToken = jwt.sign(
+      { purpose: 'company_selection', choices },
+      env.JWT_SECRET,
+      { algorithm: 'HS256', expiresIn: '5m' }
+    );
+    response.json({
+      requiresCompanySelection: true,
+      selectionToken,
+      expiresIn: '5m',
+      companies: activeUsers.map((user) => ({
+        id: user.company_id,
+        name: user.company_name,
+        slug: user.company_slug,
+        role: user.role
+      }))
+    });
+  }));
+
+  router.post('/select-company', loginLimiter, validate(companySelectionSchema), asyncHandler(async (request, response) => {
+    let selection;
+    try {
+      selection = jwt.verify(request.body.selectionToken, env.JWT_SECRET, { algorithms: ['HS256'] });
+    } catch {
+      throw new AppError(401, 'invalid_selection_token', 'The company selection has expired. Sign in again.');
+    }
+    if (!selection || typeof selection === 'string' || selection.purpose !== 'company_selection' || !Array.isArray(selection.choices)) {
+      throw new AppError(401, 'invalid_selection_token', 'The company selection is invalid. Sign in again.');
+    }
+    const choice = selection.choices.find((item) => item?.companyId === request.body.companyId);
+    if (!choice?.userId) {
+      throw new AppError(403, 'company_not_available', 'This company is not available for the authenticated account.');
+    }
+    const result = await db.query(
+      `SELECT u.*, c.name AS company_name, c.slug AS company_slug, c.status AS company_status
+       FROM users u
+       JOIN companies c ON c.id = u.company_id
+       WHERE u.id = $1 AND u.company_id = $2`,
+      [choice.userId, choice.companyId]
+    );
+    const user = result.rows[0];
+    if (!user || user.status !== 'active' || user.company_status !== 'active') {
+      throw new AppError(403, 'account_inactive', 'The user or company account is not active');
+    }
+    response.json(await createSession(db, user));
   }));
 
   router.get('/me', authenticate, asyncHandler(async (request, response) => {
     const result = await db.query(
       `SELECT id, company_id, first_name, last_name, employee_code, job_title,
-              mobile_number, country_code, timezone, email, role, profile_photo_url, status, last_login_at
+              mobile_number, username, country_code, timezone, email, role, profile_photo_url, status, last_login_at
        FROM users WHERE id = $1 AND company_id = $2`,
       [request.auth.sub, request.auth.companyId]
     );

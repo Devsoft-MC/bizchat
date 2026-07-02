@@ -1,6 +1,6 @@
-# BizChat Backend
+# DevChat Backend
 
-Express API for BizChat, backed by PostgreSQL.
+Express API for DevChat, backed by PostgreSQL. Existing `bizchat` process, database, path, and environment identifiers are retained for production compatibility.
 
 ## Run Locally
 
@@ -28,7 +28,7 @@ npm test
 
 `POST /api/setup` creates the first company and super admin. It works only when
 the `companies` table is empty. After setup, authenticate with
-`POST /api/auth/login` using the company slug, mobile number, and password.
+`POST /api/auth/login` using the company slug, username or mobile number, and password.
 
 ## API Routes
 
@@ -36,7 +36,7 @@ the `companies` table is empty. After setup, authenticate with
 - `GET /api/health/ready` - API and PostgreSQL readiness
 - `POST /api/setup` - first company and super-admin setup
 - Keep `/api/setup` limited to first installation; subsequent tenants must be created through authenticated `POST /api/companies`
-- `POST /api/auth/login` - mobile-number and password login
+- `POST /api/auth/login` - username or international mobile-number login with password
 - `GET /api/auth/me` - current authenticated user
 - `POST /api/companies` - super-admin creation of another company, its first company admin, and initial departments
 - `GET|PATCH /api/companies/current` - current company
@@ -76,7 +76,7 @@ Apply `database/migrations/003_livekit_calls.sql`, then configure `LIVEKIT_URL`,
 
 Production must route the public Socket.IO path to this Node process and provide a TLS-enabled LiveKit endpoint reachable by mobile devices. CallKit/PushKit-style background call presentation is intentionally deferred.
 
-The VPS deployment templates use the existing `api.sahiproducts.com` certificate for LiveKit WebSockets at `/rtc`, while LiveKit media uses TCP `7881` and UDP `7882`. Install `livekit-server`, copy `deploy/livekit.yaml.example` to `/etc/livekit.yaml`, install `deploy/livekit.service`, open those two media ports in both the host and provider firewalls, and keep the generated API key/secret synchronized with the private BizChat `.env`.
+The VPS deployment templates use the existing `api.sahiproducts.com` certificate for LiveKit WebSockets at `/rtc`, while LiveKit media uses TCP `7881` and UDP `7882`. Install `livekit-server`, copy `deploy/livekit.yaml.example` to `/etc/livekit.yaml`, install `deploy/livekit.service`, open those two media ports in both the host and provider firewalls, and keep the generated API key/secret synchronized with the private DevChat `.env`.
 
 ## Create iCON Systems Locally
 

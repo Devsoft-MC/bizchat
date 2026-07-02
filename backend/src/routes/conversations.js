@@ -122,7 +122,7 @@ async function notifyConversationRecipients(db, { companyId, conversationId, sen
     const pushTokens = result.rows.flatMap((row) => row.push_tokens || []);
     if (!sender || !pushTokens.length) return;
 
-    const senderName = [sender.sender_first_name, sender.sender_last_name].filter(Boolean).join(' ') || 'BizChat';
+    const senderName = [sender.sender_first_name, sender.sender_last_name].filter(Boolean).join(' ') || 'DevChat';
     const body = message.message_type === 'text'
       ? message.content || 'New message'
       : message.message_type === 'audio' ? 'Sent a voice message' : 'Sent an attachment';

@@ -12,7 +12,7 @@ const io = createRealtimeServer(server);
 app.set('io', io);
 
 server.listen(env.PORT, env.HOST, () => {
-  console.log(`BizChat API listening on http://${env.HOST}:${env.PORT}`);
+  console.log(`DevChat API listening on http://${env.HOST}:${env.PORT}`);
   console.log(`FCM push notifications: ${pushNotificationsConfigured() ? 'configured' : 'disabled (service account missing)'}`);
   console.log(`LiveKit calling: ${liveKitConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
 });

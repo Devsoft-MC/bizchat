@@ -1,4 +1,4 @@
-# BizChat Project Decisions
+# DevChat Project Decisions
 
 This file captures the agreed decisions for the new business communication application.
 
@@ -193,6 +193,6 @@ The backend controls users, companies, login, permissions, chats, and realtime m
 
 Temporary name:
 
-BizChat
+DevChat
 
 This can be changed later.

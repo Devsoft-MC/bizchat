@@ -1,6 +1,8 @@
-# BizChat
+# DevChat
 
-BizChat is a business communication platform mainly for internal collaboration within one organization first, with later support for vendors or external collaborators if needed.
+DevChat is a device-first business communication platform for private collaboration within a company domain, with later support for explicitly approved external collaborators.
+
+> Compatibility note: existing technical identifiers such as `bizchatdb`, `bizchat-api`, `/bizchat/api`, `com.devsoftmc.bizchat`, Firebase project IDs, repository paths, and deployment URLs remain unchanged during the rename so current installations and production integrations continue working.
 
 ## Project Goals
 - Support one-to-one and group messaging for internal business users
@@ -15,6 +17,18 @@ BizChat is a business communication platform mainly for internal collaboration w
 - Second priority: business unit administration features
 - Third priority: optional support for vendors and external users later
 - Keep the design flexible enough for future organization expansion
+
+## Privacy Architecture Decision
+- Message, attachment, voice-note, and call content belongs on participant devices, not in permanent cloud storage
+- The server permanently stores only company identity, user accounts, company membership, group membership, device routing data, public encryption keys, and essential security metadata
+- Undelivered messages and files may be held temporarily only as end-to-end-encrypted ciphertext and must expire automatically
+- Decrypted content and private encryption keys must never be available to the backend, Company Admins, Super Admins, infrastructure providers, or DevChat operators
+- Calls must use client-side LiveKit end-to-end encryption, with no recording or server-known media key
+- Company boundaries are enforced with immutable `company_id` values and unique company slugs/domains; the company name is display metadata, not a security boundary
+- Push notifications must not contain message text or attachment details
+- The initial privacy-focused release has no cloud chat backup; secure device-to-device transfer can be added later
+
+See [docs/device-first-privacy.md](docs/device-first-privacy.md) for the migration design and retention rules.
 
 ## Current MVP Scope
 - Login and user management
@@ -120,6 +134,10 @@ Facility and smart office controls should be added only after the core communica
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
 
 ## Current Progress
+- Product branding is renamed to DevChat across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
+- Device-first privacy architecture is approved and documented in [docs/device-first-privacy.md](docs/device-first-privacy.md)
+- Production migration `004_device_first_delivery.sql` is applied, adding empty company-scoped tables for public device key bundles, one-time public prekeys, and temporary opaque encrypted delivery envelopes
+- Authenticated device-key registration is implemented locally with active-device ownership checks and company scoping; current plaintext messaging remains active until encrypted clients and verified local storage are ready
 - Project planning documents are created
 - Feature roadmap is documented in this README
 - Database structure is documented in [docs/db-structure.md](docs/db-structure.md)
@@ -130,7 +148,7 @@ Facility and smart office controls should be added only after the core communica
 - `.gitignore` was added to avoid committing local env files and build output
 - Express backend foundation is implemented under `backend/`
 - Health and PostgreSQL readiness APIs are available on local port `5001`
-- Initial company setup and mobile-number/password JWT login are implemented
+- Initial company setup and username-or-mobile/password JWT login are implemented
 - Protected company, department, and user management APIs are implemented
 - Backend API tests cover health, validation, authentication, tenant scoping, and 404 responses
 - Expo React Native mobile app is available under `mobile/`
@@ -138,11 +156,12 @@ Facility and smart office controls should be added only after the core communica
 - Sri Vallavan Finance is configured with company slug `finance`
 - Super Admin account is created and login is verified
 - Administration, Accounts, Management, and Collection departments are active
-- Mobile login uses company slug, mobile number, and password; email login is not enabled
+- Mobile login asks only for username or mobile number plus password; one matching company opens directly, while multiple password-matched companies produce a post-authentication company chooser for that session; email login is not enabled
 - Mobile TypeScript check passes and Expo Doctor passes all 21 checks
 - Mobile login and create-user screens passed the phone-sized visual smoke check
 - Backend test suite passes all 6 tests
 - Secure second-company creation is implemented for authenticated Super Admins
+- Super Admins can open a company and create its first Company Admin from the app; Company Admins can then create users with either a username or a mobile login selected by international country calling code
 - Mobile branding now follows the authenticated company instead of being fixed to Sri Vallavan Finance
 - International-format mobile numbers and per-user work-location country/timezone fields are implemented
 - iCON Systems onboarding is prepared with slug `icon`, country India, default timezone `Asia/Kolkata`, and Management department
@@ -151,7 +170,7 @@ Facility and smart office controls should be added only after the core communica
 - Production schema verification passed: 24 tables, 0 missing tables, 25 custom indexes, `audit_logs` present, `pgcrypto` present, and 0 invalid constraints
 - Backend/schema field alignment, backend JavaScript syntax, international-number unit handling, and mobile TypeScript compilation were rechecked successfully against the production schema
 - iCON Systems is created in production with slug `icon`, Manoj Chendran as active Company Admin, Management department membership, and a repaired `companies.created_by` audit link
-- BizChat backend is deployed on the Hostinger VPS under PM2 as `bizchat-api`, bound privately to `127.0.0.1:5001`
+- DevChat backend is deployed on the Hostinger VPS under the legacy PM2 identifier `bizchat-api`, bound privately to `127.0.0.1:5001`
 - Nginx exposes the API at `https://api.sahiproducts.com/bizchat/api` without changing Sri Vallavan's existing `/api/` route
 - HTTPS is enabled with a dedicated Let's Encrypt certificate for `api.sahiproducts.com`
 - Production health and database-readiness checks pass over public HTTPS
@@ -169,9 +188,9 @@ Facility and smart office controls should be added only after the core communica
 - Direct Chat MVP is implemented: users and Company Admins can open People, start or reuse a one-to-one conversation, load stored messages, send text messages, and receive five-second refresh updates
 - Direct conversations and messages enforce authenticated company membership on the backend; the production route is deployed under PM2
 - Direct-chat privacy is recipient-only: only the two active conversation members can read or send messages, and Company Admin/Super Admin roles receive no chat-viewing bypass
-- BizChat web Direct Chat supports private image/document attachments through the paperclip button and direct clipboard image/file paste; files are limited to 10 MB and downloads require conversation membership
+- DevChat web Direct Chat supports private image/document attachments through the paperclip button and direct clipboard image/file paste; files are limited to 10 MB and downloads require conversation membership
 - Direct Chat supports private voice messages with microphone recording, cancel or stop-and-send controls, authenticated in-chat playback, and voice-specific inbox/push previews
-- Web message notifications are implemented: recipient-specific unread counts, a notification inbox, read-state updates when chats open, and optional browser alerts while BizChat is running
+- Web message notifications are implemented: recipient-specific unread counts, a notification inbox, read-state updates when chats open, and optional browser alerts while DevChat is running
 - Android FCM plumbing is implemented locally: native token registration, authenticated device storage, message-triggered multicast sends, logout revocation, and automatic retirement of invalid tokens
 - A fresh Firebase-enabled Android release APK was built successfully; the private Firebase Admin service account and authenticated device-token route are deployed on the VPS, with a two-device background-delivery test still pending
 - The iOS Firebase Messaging client is integrated locally with FCM token registration and refresh handling; signed-device delivery still needs Apple signing, an APNs key in Firebase, and physical-device verification
@@ -179,7 +198,7 @@ Facility and smart office controls should be added only after the core communica
 - Production verification as Mrudul's real `user` role returned HTTP 200 with both active Manoj colleagues; the admin visual regression also passed without browser errors
 - Expo web production is deployed on Vercel at `https://bizchat-wine.vercel.app` and visually verified with the production API configuration
 - Vercel web requests use the same-origin `/api` path, which Vercel securely proxies to the VPS API to avoid client-side DNS and cross-origin connectivity problems
-- During development, sign-in defaults internally to company slug `icon`, so users enter only their mobile number and password
+- Sign-in asks for the company code so administrators and users from newly opened companies can access the correct tenant
 - Express trusts the single production Nginx proxy so login rate limiting reads forwarded visitor addresses correctly
 - GitHub source is available at `https://github.com/Devsoft-MC/bizchat` on branch `main`
 
@@ -220,7 +239,7 @@ Deferred Apple account and physical-device work:
 - After enrollment, add the paid development team to Xcode and create the signing certificate/provisioning profile for `com.devsoftmc.bizchat`
 - Create an APNs authentication key in the Apple Developer account and upload it to Firebase Cloud Messaging with its Key ID and Apple Team ID
 - Connect, trust, and enable Developer Mode on a physical iPhone
-- Make a signed iPhone build, sign in to BizChat, confirm the iOS FCM token is stored in `user_devices`, and verify foreground, background, and terminated-app message delivery
+- Make a signed iPhone build, sign in to DevChat, confirm the iOS FCM token is stored in `user_devices`, and verify foreground, background, and terminated-app message delivery
 
 ## Tomorrow Start Point
 - Install the latest APK on two physical Android devices and verify token registration plus background notification delivery
@@ -246,7 +265,7 @@ Remaining device work:
 
 - Build and test with two signed-in physical devices on separate networks, including microphone/camera permissions, reconnect, decline, and hang-up behavior
 - If an office Wi-Fi filter blocks `api.sahiproducts.com`, perform the first media test on mobile data; the current development network classifies that direct host incorrectly even though the same API works through the Vercel proxy
-- Native background incoming-call UI (iOS CallKit/PushKit and the Android equivalent) remains deferred as agreed; the current call screen works while BizChat is active and FCM provides the background alert
+- Native background incoming-call UI (iOS CallKit/PushKit and the Android equivalent) remains deferred as agreed; the current call screen works while DevChat is active and FCM provides the background alert
 
 ## Notes on Future Growth
 - Group naming and membership rules should be enforced in the application logic

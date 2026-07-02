@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "BizChat",
+    "name": "DevChat",
     "slug": "bizchat-mobile",
-    "version": "1.0.4",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,8 +12,8 @@
       "bundleIdentifier": "com.devsoftmc.bizchat",
       "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
-        "NSCameraUsageDescription": "Allow BizChat to use the camera for video calls.",
-        "NSMicrophoneUsageDescription": "Allow BizChat to use the microphone for calls and voice messages.",
+        "NSCameraUsageDescription": "Allow DevChat to use the camera for video calls.",
+        "NSMicrophoneUsageDescription": "Allow DevChat to use the microphone for calls and voice messages.",
         "UIBackgroundModes": [
           "remote-notification"
         ]
@@ -21,7 +21,7 @@
     },
     "android": {
       "package": "com.devsoftmc.bizchat",
-      "versionCode": 5,
+      "versionCode": 8,
       "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "pan",
       "permissions": [
@@ -63,7 +63,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow BizChat to record voice messages.",
+          "microphonePermission": "Allow DevChat to record voice messages.",
           "recordAudioAndroid": true,
           "enableBackgroundRecording": false,
           "enableBackgroundPlayback": false

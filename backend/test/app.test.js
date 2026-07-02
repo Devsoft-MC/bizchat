@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
 import test from 'node:test';
+import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 
@@ -42,6 +43,72 @@ test('POST /api/auth/login validates input', async () => {
   assert.equal(response.body.error.code, 'validation_error');
 });
 
+test('login enters directly when credentials match one active company', async () => {
+  const passwordHash = await bcrypt.hash('password123', 4);
+  const user = {
+    id: '6975b187-ad72-42df-bb73-85ea968c5722',
+    company_id: '9ed485e6-054f-4c3f-8d98-0b0f55662d72',
+    first_name: 'Manoj',
+    last_name: 'Chendran',
+    mobile_number: '+919995764088',
+    role: 'super_admin',
+    status: 'active',
+    company_name: 'Jaab Family',
+    company_slug: 'jaab',
+    company_status: 'active',
+    password_hash: passwordHash,
+  };
+  const db = fakeDb(async (sql) => ({ rows: sql.includes('SELECT u.*') ? [user] : [] }));
+  const response = await request(createApp(db))
+    .post('/api/auth/login')
+    .send({ identifier: '+919995764088', password: 'password123' });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.requiresCompanySelection, false);
+  assert.equal(response.body.user.company_slug, 'jaab');
+  assert.ok(response.body.token);
+  assert.equal(response.body.user.password_hash, undefined);
+});
+
+test('login offers only password-matched companies and issues a scoped token after selection', async () => {
+  const passwordHash = await bcrypt.hash('password123', 4);
+  const users = [
+    {
+      id: '6975b187-ad72-42df-bb73-85ea968c5722', company_id: '9ed485e6-054f-4c3f-8d98-0b0f55662d72',
+      first_name: 'Manoj', mobile_number: '+919995764088', role: 'super_admin', status: 'active',
+      company_name: 'Jaab Family', company_slug: 'jaab', company_status: 'active', password_hash: passwordHash,
+    },
+    {
+      id: '58206e63-d140-4d66-882f-e62d9ce3e450', company_id: '27a87832-8c4f-4971-843a-a92de1149263',
+      first_name: 'Manoj', mobile_number: '+919995764088', role: 'user', status: 'active',
+      company_name: 'Test Company', company_slug: 'test-company', company_status: 'active', password_hash: passwordHash,
+    },
+  ];
+  const db = fakeDb(async (sql, values) => {
+    if (sql.includes('ORDER BY c.name')) return { rows: users };
+    if (sql.includes('WHERE u.id = $1')) return { rows: users.filter((user) => user.id === values[0] && user.company_id === values[1]) };
+    return { rows: [] };
+  });
+  const app = createApp(db);
+  const loginResponse = await request(app)
+    .post('/api/auth/login')
+    .send({ identifier: '+919995764088', password: 'password123' });
+
+  assert.equal(loginResponse.status, 200);
+  assert.equal(loginResponse.body.requiresCompanySelection, true);
+  assert.deepEqual(loginResponse.body.companies.map((company) => company.name), ['Jaab Family', 'Test Company']);
+  assert.ok(loginResponse.body.selectionToken);
+
+  const selectionResponse = await request(app)
+    .post('/api/auth/select-company')
+    .send({ selectionToken: loginResponse.body.selectionToken, companyId: users[1].company_id });
+  assert.equal(selectionResponse.status, 200);
+  assert.equal(selectionResponse.body.user.company_slug, 'test-company');
+  const claims = jwt.verify(selectionResponse.body.token, env.JWT_SECRET);
+  assert.equal(claims.companyId, users[1].company_id);
+  assert.equal(claims.role, 'user');
+});
+
 test('protected routes require a bearer token', async () => {
   const response = await request(createApp(fakeDb())).get('/api/companies/current');
   assert.equal(response.status, 401);
@@ -62,6 +129,18 @@ test('company data is scoped to the company in the token', async () => {
 
   assert.equal(response.status, 200);
   assert.deepEqual(queryValues, [companyId]);
+});
+
+test('only super admins can create another company', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const token = jwt.sign({ sub: 'company-admin-id', companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const response = await request(createApp(fakeDb()))
+    .post('/api/companies')
+    .set('Authorization', `Bearer ${token}`)
+    .send({});
+
+  assert.equal(response.status, 403);
+  assert.equal(response.body.error.code, 'forbidden');
 });
 
 test('direct-chat messages are hidden from users who are not recipients', async () => {
@@ -225,6 +304,77 @@ test('authenticated users can revoke their own device push token', async () => {
   assert.equal(response.status, 200);
   assert.equal(response.body.revoked, true);
   assert.deepEqual(updateValues, [companyId, userId, pushToken]);
+});
+
+test('users can register public encryption keys only for their own active device', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const deviceId = '58206e63-d140-4d66-882f-e62d9ce3e450';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let bundleValues;
+  let prekeyValues;
+  const client = {
+    async query(sql, values) {
+      if (sql.includes('SELECT id FROM user_devices')) return { rows: [{ id: deviceId }] };
+      if (sql.includes('INSERT INTO device_key_bundles')) {
+        bundleValues = values;
+        return { rows: [{ device_id: deviceId, protocol_version: 'devchat-e2ee-v1', signed_prekey_id: 7, updated_at: new Date().toISOString() }] };
+      }
+      if (sql.includes('INSERT INTO device_one_time_prekeys')) prekeyValues = values;
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = {
+    async connect() { return client; },
+  };
+
+  const response = await request(createApp(db))
+    .put(`/api/devices/${deviceId}/key-bundle`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      protocolVersion: 'devchat-e2ee-v1',
+      identityPublicKey: 'identity-public-key-material-000001',
+      signedPrekeyId: 7,
+      signedPrekey: 'signed-prekey-public-material-0001',
+      signedPrekeySignature: 'signed-prekey-signature-material-01',
+      oneTimePrekeys: [{ keyId: 9, publicKey: 'one-time-prekey-public-material-0001' }],
+    });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.bundle.device_id, deviceId);
+  assert.equal(response.body.bundle.one_time_prekey_count, 1);
+  assert.deepEqual(bundleValues.slice(0, 3), [deviceId, companyId, userId]);
+  assert.deepEqual(prekeyValues, [deviceId, 9, 'one-time-prekey-public-material-0001']);
+});
+
+test('users cannot register encryption keys for another device', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const deviceId = '58206e63-d140-4d66-882f-e62d9ce3e450';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const client = {
+    async query(sql) {
+      if (sql.includes('SELECT id FROM user_devices')) return { rows: [] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+
+  const response = await request(createApp({ async connect() { return client; } }))
+    .put(`/api/devices/${deviceId}/key-bundle`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      protocolVersion: 'devchat-e2ee-v1',
+      identityPublicKey: 'identity-public-key-material-000001',
+      signedPrekeyId: 7,
+      signedPrekey: 'signed-prekey-public-material-0001',
+      signedPrekeySignature: 'signed-prekey-signature-material-01',
+      oneTimePrekeys: [],
+    });
+
+  assert.equal(response.status, 404);
+  assert.equal(response.body.error.code, 'not_found');
 });
 
 test('users cannot start a call outside their direct conversation', async () => {

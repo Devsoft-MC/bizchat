@@ -7,12 +7,13 @@ import { normalizeMobileNumber } from '../lib/phone-number.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
-const createSchema = z.object({
+const userFieldsSchema = z.object({
   firstName: z.string().trim().min(1).max(100),
   lastName: z.string().trim().max(100).optional(),
   employeeCode: z.string().trim().max(50).optional(),
   jobTitle: z.string().trim().max(150).optional(),
-  mobileNumber: z.string().trim().min(6).max(30),
+  mobileNumber: z.string().trim().min(6).max(30).optional(),
+  username: z.string().trim().min(3).max(50).regex(/^[a-zA-Z0-9._-]+$/).transform((value) => value.toLowerCase()).optional(),
   countryCode: z.string().trim().length(2).toUpperCase().optional(),
   timezone: z.string().trim().min(1).max(100).optional(),
   email: z.string().email().max(255).optional(),
@@ -21,7 +22,12 @@ const createSchema = z.object({
   departmentIds: z.array(z.string().uuid()).max(20).default([])
 });
 
-const updateSchema = createSchema.omit({ password: true }).partial().extend({
+const createSchema = userFieldsSchema.refine((input) => Boolean(input.mobileNumber) !== Boolean(input.username), {
+  message: 'Choose either a mobile number or a username',
+  path: ['mobileNumber']
+});
+
+const updateSchema = userFieldsSchema.omit({ password: true, username: true }).partial().extend({
   countryCode: z.union([z.literal(''), z.string().trim().length(2).toUpperCase()]).optional(),
   timezone: z.union([z.literal(''), z.string().trim().min(1).max(100)]).optional(),
   email: z.union([z.literal(''), z.string().email().max(255)]).optional(),
@@ -73,7 +79,7 @@ export function createUsersRouter(db) {
   router.get('/', authorize('super_admin', 'company_admin'), asyncHandler(async (request, response) => {
     const result = await db.query(
       `SELECT u.id, u.first_name, u.last_name, u.employee_code, u.job_title,
-              u.mobile_number, u.country_code, u.timezone, u.email, u.role,
+              u.mobile_number, u.username, u.country_code, u.timezone, u.email, u.role,
               u.profile_photo_url, u.status, u.last_login_at, u.created_at,
               COALESCE(array_agg(d.name ORDER BY d.name)
                 FILTER (WHERE d.id IS NOT NULL), '{}') AS department_names,
@@ -95,18 +101,18 @@ export function createUsersRouter(db) {
     try {
       await client.query('BEGIN');
       const input = request.body;
-      const mobileNumber = normalizeMobileNumber(input.mobileNumber);
+      const mobileNumber = input.mobileNumber ? normalizeMobileNumber(input.mobileNumber) : null;
       const passwordHash = await bcrypt.hash(input.password, 12);
       const result = await client.query(
         `INSERT INTO users
-          (company_id, first_name, last_name, employee_code, job_title, mobile_number,
+          (company_id, first_name, last_name, employee_code, job_title, mobile_number, username,
            country_code, timezone, email, password_hash, role, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id, company_id, first_name, last_name, employee_code, job_title,
-                   mobile_number, country_code, timezone, email, role, status, created_at`,
+                   mobile_number, username, country_code, timezone, email, role, status, created_at`,
         [request.auth.companyId, input.firstName, input.lastName ?? null,
           input.employeeCode ?? null, input.jobTitle ?? null, mobileNumber,
-          input.countryCode ?? null, input.timezone ?? null, input.email ?? null,
+          input.username ?? null, input.countryCode ?? null, input.timezone ?? null, input.email ?? null,
           passwordHash, input.role, request.auth.sub]
       );
 

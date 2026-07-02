@@ -1,4 +1,6 @@
-# BizChat Local Database Setup
+# DevChat Local Database Setup
+
+The database names and role identifiers retain the legacy `bizchat` prefix during the product rename to avoid a risky production database migration.
 
 Use a local PostgreSQL database during development so backend work can be tested before using the VPS.
 
@@ -84,4 +86,8 @@ Apply migrations to an existing local database without deleting its data:
 
 ```bash
 psql -h localhost -p 5432 -d bizchat_local -f database/migrations/001_user_location.sql
+psql -h localhost -p 5432 -d bizchat_local -f database/migrations/002_voice_messages.sql
+psql -h localhost -p 5432 -d bizchat_local -f database/migrations/003_livekit_calls.sql
+psql -h localhost -p 5432 -d bizchat_local -f database/migrations/004_device_first_delivery.sql
+psql -h localhost -p 5432 -d bizchat_local -f database/migrations/005_username_login.sql
 ```

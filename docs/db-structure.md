@@ -1,4 +1,4 @@
-# BizChat Database Structure
+# DevChat Database Structure
 
 ## 1. Design Principles
 - Primary focus on one business organization first

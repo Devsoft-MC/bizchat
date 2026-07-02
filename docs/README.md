@@ -1,6 +1,8 @@
-# BizChat Documentation
+# DevChat Documentation
 
-This folder contains the main planning and technical design documents for the BizChat project.
+This folder contains the main planning and technical design documents for the DevChat project.
+
+- [Device-first privacy architecture](device-first-privacy.md)
 
 ## Documents
 - [sdlc.md](sdlc.md) — planned Software Development Life Cycle

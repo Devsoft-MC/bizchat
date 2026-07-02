@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
+import { notFound } from '../lib/errors.js';
 import { authenticate } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
@@ -11,6 +12,43 @@ const pushTokenSchema = z.object({
 });
 
 const revokePushTokenSchema = pushTokenSchema.pick({ pushToken: true });
+const deviceIdSchema = z.object({ deviceId: z.string().uuid() });
+const publicKeySchema = z.string().trim().min(32).max(8192);
+const keyBundleSchema = z.object({
+  protocolVersion: z.string().trim().min(1).max(64),
+  identityPublicKey: publicKeySchema,
+  signedPrekeyId: z.number().int().nonnegative(),
+  signedPrekey: publicKeySchema,
+  signedPrekeySignature: publicKeySchema,
+  oneTimePrekeys: z.array(z.object({
+    keyId: z.number().int().nonnegative(),
+    publicKey: publicKeySchema,
+  })).max(100).default([]),
+}).superRefine((value, context) => {
+  const ids = new Set();
+  value.oneTimePrekeys.forEach((prekey, index) => {
+    if (ids.has(prekey.keyId)) {
+      context.addIssue({ code: 'custom', path: ['oneTimePrekeys', index, 'keyId'], message: 'Key IDs must be unique' });
+    }
+    ids.add(prekey.keyId);
+  });
+});
+
+async function withTransaction(db, callback) {
+  if (!db.connect) return callback(db);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await callback(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 export function createDevicesRouter(db) {
   const router = Router();
@@ -52,6 +90,60 @@ export function createDevicesRouter(db) {
       [request.auth.companyId, request.auth.sub, request.body.pushToken]
     );
     response.json({ revoked: Boolean(result.rows[0]) });
+  }));
+
+  router.put('/:deviceId/key-bundle', validate(deviceIdSchema, 'params'), validate(keyBundleSchema), asyncHandler(async (request, response) => {
+    const bundle = await withTransaction(db, async (client) => {
+      const device = await client.query(
+        `SELECT id FROM user_devices
+         WHERE id = $1 AND company_id = $2 AND user_id = $3 AND status = 'active'
+         FOR UPDATE`,
+        [request.params.deviceId, request.auth.companyId, request.auth.sub]
+      );
+      if (!device.rows[0]) throw notFound('Active device not found');
+
+      const saved = await client.query(
+        `INSERT INTO device_key_bundles
+          (device_id, company_id, user_id, protocol_version, identity_public_key,
+           signed_prekey_id, signed_prekey, signed_prekey_signature)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (device_id) DO UPDATE
+         SET protocol_version = EXCLUDED.protocol_version,
+             identity_public_key = EXCLUDED.identity_public_key,
+             signed_prekey_id = EXCLUDED.signed_prekey_id,
+             signed_prekey = EXCLUDED.signed_prekey,
+             signed_prekey_signature = EXCLUDED.signed_prekey_signature,
+             updated_at = now()
+         RETURNING device_id, protocol_version, signed_prekey_id, updated_at`,
+        [
+          request.params.deviceId,
+          request.auth.companyId,
+          request.auth.sub,
+          request.body.protocolVersion,
+          request.body.identityPublicKey,
+          request.body.signedPrekeyId,
+          request.body.signedPrekey,
+          request.body.signedPrekeySignature,
+        ]
+      );
+
+      await client.query(
+        'DELETE FROM device_one_time_prekeys WHERE device_id = $1 AND claimed_at IS NULL',
+        [request.params.deviceId]
+      );
+      for (const prekey of request.body.oneTimePrekeys) {
+        await client.query(
+          `INSERT INTO device_one_time_prekeys (device_id, key_id, public_key)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (device_id, key_id) DO UPDATE
+           SET public_key = EXCLUDED.public_key, claimed_at = NULL, claimed_by_device_id = NULL`,
+          [request.params.deviceId, prekey.keyId, prekey.publicKey]
+        );
+      }
+      return saved.rows[0];
+    });
+
+    response.json({ bundle: { ...bundle, one_time_prekey_count: request.body.oneTimePrekeys.length } });
   }));
 
   return router;
