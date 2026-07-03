@@ -35,7 +35,7 @@ async function apiRequest<T>(path: string, options: RequestInit = {}, token?: st
       },
     });
   } catch {
-    throw new ApiError('Cannot reach the DevChat server. Check that the backend is running.', 0, 'network_error');
+    throw new ApiError('Cannot reach the communication server. Check your connection and try again.', 0, 'network_error');
   }
 
   const data = await response.json().catch(() => ({}));

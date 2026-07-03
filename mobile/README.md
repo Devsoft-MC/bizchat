@@ -3,7 +3,7 @@
 Expo React Native app for DevChat companies. Legacy package, Firebase, URL, and deployment identifiers retain the `bizchat` name for upgrade compatibility.
 The authenticated company supplies the in-app company name and initials, so the same build supports multiple companies.
 
-Sign-in uses either a username or international mobile number plus password, without asking for a company first. If the credentials match one active company, the app enters it directly; if they match multiple companies, the user chooses a company for that session after authentication. User administration stores each employee's work-location country code and timezone; the company timezone is the default.
+Sign-in uses an international mobile number plus password, without asking for a company first. If the credentials match one active company, the app enters it directly; if they match multiple companies, the user chooses a company for that session after authentication. The last successfully opened company supplies the next sign-in screen's name and initials without restricting the account to that company. Backend username compatibility remains available for legacy accounts, while the current mobile UI is streamlined for mobile-number accounts. User administration stores each employee's work-location country code and timezone; the company timezone is the default.
 
 Company Admins can list users, create accounts, activate or suspend users, edit user details and department assignments, and set a new password. Regular users see the company People Directory.
 
