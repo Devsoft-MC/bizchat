@@ -1,10 +1,19 @@
 import { io, type Socket } from 'socket.io-client';
 import { Platform } from 'react-native';
-import type { Call } from './types';
+import type { Call, Meeting } from './types';
+
+export type PresenceUpdate = { userId: string; isOnline: boolean; lastSeenAt: string | null };
+export type MessageUpdate = { conversationId: string; messageId?: string };
 
 type CallSocket = Socket<{
   'call:incoming': (call: Call) => void;
   'call:updated': (call: Call) => void;
+  'presence:update': (presence: PresenceUpdate) => void;
+  'message:new': (update: MessageUpdate) => void;
+  'message:status': (update: MessageUpdate) => void;
+  'message:deleted': (update: MessageUpdate) => void;
+  'meeting:created': (meeting: Meeting) => void;
+  'meeting:updated': (meeting: Meeting) => void;
 }>;
 
 function defaultRealtimeUrl() {
@@ -12,12 +21,11 @@ function defaultRealtimeUrl() {
   if (apiUrl?.startsWith('http://') || apiUrl?.startsWith('https://')) {
     return new URL(apiUrl).origin;
   }
-  if (Platform.OS === 'android') return 'http://10.0.2.2:5001';
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hostname === 'localhost') {
-    return 'http://localhost:5001';
+  if (Platform.OS !== 'web') {
+    return 'https://api.sahiproducts.com';
   }
   if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin;
-  return 'http://localhost:5001';
+  return 'https://api.sahiproducts.com';
 }
 
 export function connectRealtime(token: string): CallSocket {

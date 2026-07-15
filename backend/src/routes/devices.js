@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { notFound } from '../lib/errors.js';
+import { webPushConfigured, webPushPublicKey } from '../lib/push-notifications.js';
 import { authenticate } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
@@ -54,40 +55,96 @@ export function createDevicesRouter(db) {
   const router = Router();
   router.use(authenticate);
 
+  router.get('/web-push-config', asyncHandler(async (_request, response) => {
+    response.json({
+      enabled: webPushConfigured(),
+      publicKey: webPushPublicKey(),
+    });
+  }));
+
   router.post('/push-token', validate(pushTokenSchema), asyncHandler(async (request, response) => {
     const { pushToken, deviceType, deviceName } = request.body;
-    const updated = await db.query(
-      `UPDATE user_devices
-       SET company_id = $1, user_id = $2, device_type = $3, device_name = $4,
-           status = 'active', last_active_at = now(), updated_at = now()
-       WHERE push_token = $5
-       RETURNING id, device_type, device_name, status, last_active_at`,
-      [request.auth.companyId, request.auth.sub, deviceType, deviceName ?? null, pushToken]
+    const saved = await db.query(
+      `WITH source AS (
+         SELECT mobile_number, email
+         FROM users
+         WHERE id = $1 AND company_id = $2 AND status = 'active'
+       ), linked_users AS (
+         SELECT target.id AS user_id, target.company_id
+         FROM source
+         JOIN users target
+           ON target.status = 'active'
+          AND (
+            (target.id = $1 AND target.company_id = $2)
+            OR
+            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
+            OR (source.email IS NOT NULL AND target.email = source.email)
+          )
+         JOIN companies company ON company.id = target.company_id AND company.status = 'active'
+       ), updated AS (
+         UPDATE user_devices device
+         SET device_type = $3, device_name = $4, status = 'active',
+             last_active_at = now(), updated_at = now()
+         FROM linked_users linked
+         WHERE device.company_id = linked.company_id
+           AND device.user_id = linked.user_id
+           AND device.push_token = $5
+         RETURNING device.id, device.company_id, device.user_id, device.device_type,
+                   device.device_name, device.status, device.last_active_at
+       ), inserted AS (
+         INSERT INTO user_devices
+           (company_id, user_id, device_type, device_name, push_token, last_active_at)
+         SELECT linked.company_id, linked.user_id, $3, $4, $5, now()
+         FROM linked_users linked
+         WHERE NOT EXISTS (
+           SELECT 1 FROM user_devices existing
+           WHERE existing.company_id = linked.company_id
+             AND existing.user_id = linked.user_id
+             AND existing.push_token = $5
+         )
+         RETURNING id, company_id, user_id, device_type, device_name, status, last_active_at
+       )
+       SELECT id, device_type, device_name, status, last_active_at
+       FROM (
+         SELECT * FROM updated
+         UNION ALL
+         SELECT * FROM inserted
+       ) saved
+       WHERE company_id = $2 AND user_id = $1
+       LIMIT 1`,
+      [request.auth.sub, request.auth.companyId, deviceType, deviceName ?? null, pushToken]
     );
 
-    if (updated.rows[0]) {
-      response.json({ device: updated.rows[0] });
-      return;
-    }
-
-    const inserted = await db.query(
-      `INSERT INTO user_devices
-        (company_id, user_id, device_type, device_name, push_token, last_active_at)
-       VALUES ($1, $2, $3, $4, $5, now())
-       RETURNING id, device_type, device_name, status, last_active_at`,
-      [request.auth.companyId, request.auth.sub, deviceType, deviceName ?? null, pushToken]
-    );
-    response.status(201).json({ device: inserted.rows[0] });
+    if (!saved.rows[0]) throw notFound('Active user not found');
+    response.status(201).json({ device: saved.rows[0] });
   }));
 
   router.delete('/push-token', validate(revokePushTokenSchema), asyncHandler(async (request, response) => {
     const result = await db.query(
-      `UPDATE user_devices
+      `WITH source AS (
+         SELECT mobile_number, email
+         FROM users
+         WHERE id = $1 AND company_id = $2
+       ), linked_users AS (
+         SELECT target.id AS user_id, target.company_id
+         FROM source
+         JOIN users target
+           ON (
+            (target.id = $1 AND target.company_id = $2)
+            OR
+            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
+            OR (source.email IS NOT NULL AND target.email = source.email)
+          )
+       )
+       UPDATE user_devices device
        SET status = 'revoked', last_active_at = now(), updated_at = now()
-       WHERE company_id = $1 AND user_id = $2 AND push_token = $3
-         AND status <> 'revoked'
-       RETURNING id`,
-      [request.auth.companyId, request.auth.sub, request.body.pushToken]
+       FROM linked_users linked
+       WHERE device.company_id = linked.company_id
+         AND device.user_id = linked.user_id
+         AND device.push_token = $3
+         AND device.status <> 'revoked'
+       RETURNING device.id`,
+      [request.auth.sub, request.auth.companyId, request.body.pushToken]
     );
     response.json({ revoked: Boolean(result.rows[0]) });
   }));

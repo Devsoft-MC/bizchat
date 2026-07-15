@@ -66,7 +66,7 @@ Run the production scripts in this order:
 1. Connect to the VPS `postgres` database as the PostgreSQL administrator and run `database/vps/01_create_database.sql`.
 2. Reconnect to `bizchatdb` as `bizchat_app` and run `database/schema.sql`.
 3. In the same production connection, run `database/vps/02_create_icon_company.sql`.
-4. Run `database/vps/03_verify_database.sql`; the expected public table count is `24`.
+4. Run `database/vps/03_verify_database.sql`; the current schema contains `29` public tables.
 
 Keep the database password and iCON temporary admin password outside source control.
 
@@ -90,4 +90,5 @@ psql -h localhost -p 5432 -d bizchat_local -f database/migrations/002_voice_mess
 psql -h localhost -p 5432 -d bizchat_local -f database/migrations/003_livekit_calls.sql
 psql -h localhost -p 5432 -d bizchat_local -f database/migrations/004_device_first_delivery.sql
 psql -h localhost -p 5432 -d bizchat_local -f database/migrations/005_username_login.sql
+psql -h localhost -p 5432 -d bizchat_local -f database/migrations/006_meetings.sql
 ```

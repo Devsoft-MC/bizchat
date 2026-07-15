@@ -24,6 +24,10 @@ const companySelectionSchema = z.object({
   companyId: z.string().uuid()
 });
 
+const switchCompanySchema = z.object({
+  companyId: z.string().uuid()
+});
+
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
@@ -125,6 +129,34 @@ export function createAuthRouter(db) {
     const user = result.rows[0];
     if (!user || user.status !== 'active' || user.company_status !== 'active') {
       throw new AppError(403, 'account_inactive', 'The user or company account is not active');
+    }
+    response.json(await createSession(db, user));
+  }));
+
+  router.post('/switch-company', validate(switchCompanySchema), authenticate, asyncHandler(async (request, response) => {
+    const result = await db.query(
+      `WITH source_user AS (
+         SELECT mobile_number, email
+         FROM users
+         WHERE id = $1 AND company_id = $2 AND status = 'active'
+       )
+       SELECT target.*, c.name AS company_name, c.slug AS company_slug, c.status AS company_status
+       FROM source_user source
+       JOIN users target
+         ON target.company_id = $3
+        AND target.status = 'active'
+        AND (
+          (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
+          OR (source.email IS NOT NULL AND target.email = source.email)
+        )
+       JOIN companies c ON c.id = target.company_id
+       WHERE c.status = 'active'
+       LIMIT 1`,
+      [request.auth.sub, request.auth.companyId, request.body.companyId]
+    );
+    const user = result.rows[0];
+    if (!user) {
+      throw new AppError(403, 'company_not_available', 'This company is not linked to your signed-in account.');
     }
     response.json(await createSession(db, user));
   }));

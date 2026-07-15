@@ -1,6 +1,6 @@
-# DevChat
+# Chatto
 
-DevChat is a device-first business communication platform for private collaboration within a company domain, with later support for explicitly approved external collaborators.
+Chatto is a device-first business communication platform for private collaboration within a company domain, with later support for explicitly approved external collaborators.
 
 > Compatibility note: existing technical identifiers such as `bizchatdb`, `bizchat-api`, `/bizchat/api`, `com.devsoftmc.bizchat`, Firebase project IDs, repository paths, and deployment URLs remain unchanged during the rename so current installations and production integrations continue working.
 
@@ -134,7 +134,7 @@ Facility and smart office controls should be added only after the core communica
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
 
 ## Current Progress
-- Product branding is renamed to DevChat across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
+- Product branding is renamed to Chatto across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
 - Device-first privacy architecture is approved and documented in [docs/device-first-privacy.md](docs/device-first-privacy.md)
 - Production migration `004_device_first_delivery.sql` is applied, adding empty company-scoped tables for public device key bundles, one-time public prekeys, and temporary opaque encrypted delivery envelopes
 - Authenticated device-key registration is implemented locally with active-device ownership checks and company scoping; current plaintext messaging remains active until encrypted clients and verified local storage are ready
@@ -175,7 +175,7 @@ Facility and smart office controls should be added only after the core communica
 - HTTPS is enabled with a dedicated Let's Encrypt certificate for `api.sahiproducts.com`
 - Production health and database-readiness checks pass over public HTTPS
 - PostgreSQL now listens only on VPS localhost and the exposed database password was rotated into the private backend environment
-- Mobile local environment now targets the production HTTPS API
+- Mobile local and release API configuration targets `https://bizchat-wine.vercel.app/api`, which proxies to the VPS API and avoids Wi-Fi restrictions on the direct `api.sahiproducts.com` host for login/basic requests
 - Mobile now opens on a tenant-scoped User List after login instead of remaining on Create User
 - User List shows iCON Systems branding, role, mobile, department, and active/suspended status for each account
 - Mobile admins can navigate to Add User, return automatically to Users after creation, refresh the list, and activate/suspend other users without suspending themselves
@@ -191,13 +191,17 @@ Facility and smart office controls should be added only after the core communica
 - DevChat web Direct Chat supports private image/document attachments through the paperclip button and direct clipboard image/file paste; files are limited to 10 MB and downloads require conversation membership
 - Direct Chat supports private voice messages with microphone recording, cancel or stop-and-send controls, authenticated in-chat playback, and voice-specific inbox/push previews
 - Web message notifications are implemented: recipient-specific unread counts, a notification inbox, read-state updates when chats open, and optional browser alerts while DevChat is running
+- Online availability and message receipts are implemented locally: direct-chat names turn green with `Online` while connected, offline users show a black name with their last-seen time, and outgoing messages show one yellow tick for sent, two yellow ticks for delivered, and two green ticks for read
+- Delivery receipts now reflect a real recipient-device acknowledgement instead of being assigned when the server merely stores the message; authenticated Socket.IO events update presence and receipts immediately while the existing polling path remains as a fallback
+- The availability/receipt frontend and matching backend are deployed in production; the backend now records Socket.IO presence, acknowledges real recipient-device delivery, emits receipt updates, and is backed up at `/opt/bizchat/backups/presence-receipts-20260704-114820`
 - Android FCM plumbing is implemented locally: native token registration, authenticated device storage, message-triggered multicast sends, logout revocation, and automatic retirement of invalid tokens
 - A fresh Firebase-enabled Android release APK was built successfully; the private Firebase Admin service account and authenticated device-token route are deployed on the VPS, with a two-device background-delivery test still pending
 - The iOS Firebase Messaging client is integrated locally with FCM token registration and refresh handling; signed-device delivery still needs Apple signing, an APNs key in Firebase, and physical-device verification
+- Multi-company active-workspace behavior is implemented locally: one user can actively work in one company at a time, linked mobile/email company memberships receive company-labeled message and call pushes, notification taps can switch to the target company, and answering another-company call switches safely before joining
 - The production `/api/users/directory` endpoint returns only active colleagues from the signed-in user's company, excludes the requester, and does not expose admin-only contact/status controls
 - Production verification as Mrudul's real `user` role returned HTTP 200 with both active Manoj colleagues; the admin visual regression also passed without browser errors
 - Expo web production is deployed on Vercel at `https://bizchat-wine.vercel.app` and visually verified with the production API configuration
-- Vercel web requests use the same-origin `/api` path, which Vercel securely proxies to the VPS API to avoid client-side DNS and cross-origin connectivity problems
+- Vercel web and native mobile API requests use the `/api` proxy path, which securely proxies to the VPS API to avoid client-side DNS and cross-origin connectivity problems
 - Sign-in asks for the company code so administrators and users from newly opened companies can access the correct tenant
 - Express trusts the single production Nginx proxy so login rate limiting reads forwarded visitor addresses correctly
 - GitHub source is available at `https://github.com/Devsoft-MC/bizchat` on branch `main`
@@ -241,13 +245,83 @@ Deferred Apple account and physical-device work:
 - Connect, trust, and enable Developer Mode on a physical iPhone
 - Make a signed iPhone build, sign in to DevChat, confirm the iOS FCM token is stored in `user_devices`, and verify foreground, background, and terminated-app message delivery
 
+## Screen Design Direction — Development Started
+
+- Use the supplied TeamTalk preview only as screen-layout inspiration; do not copy its features, backend behavior, branding, credentials, or data model
+- Keep all existing DevChat functionality, privacy rules, company separation, calling, presence, and message-status behavior unchanged during the visual redesign
+- Layout ideas approved for exploration: strong branded login header with a rounded login panel, compact app header, clean conversation cards with avatars and status, bottom navigation, rounded message bubbles/composer, and consistent spacing, typography, and icon sizing
+- The hybrid visual structure is approved: dark branded headers, light readable content surfaces, rounded cards and panels, and restrained use of the active accent colour
+- The complete core design set is Login, People, Direct Chat, Notifications, and Settings; Login, People, and Direct Chat remain the representative comparison screens
+- A gear button on the People header opens Settings → Appearance without crowding the Direct Chat call controls
+- People and group cards use the same direct interaction: tapping the name or anywhere on the card opens the conversation, with no separate Message button
+- Signed-in users can tap their own DP in the People header to upload a JPG, PNG, or WebP profile photo up to 3 MB; the photo appears in People, notifications, group member selection, user administration, and direct-chat headers, with initials as the fallback
+- Theme selection is device-persisted, applies immediately, and includes System default plus all five approved palettes
+- Default palette: **Midnight Blue** with deep navy `#0D1B2A`, electric blue `#1E90FF`, and white text
+- Other palettes retained for comparison:
+  - **Forest Dark:** deep green `#0D2818`, emerald `#00C853`, soft white text
+  - **Royal Purple:** rich dark purple `#1A0533`, vibrant violet `#7C3AED`, lavender text
+  - **Slate & Coral:** charcoal `#1C1C2E`, coral `#FF6B6B`, warm white text
+  - **Gunmetal & Gold:** dark gunmetal `#1A1A2E`, gold `#FFD700`, light grey text
+- Semantic message indicators remain independent of the chosen theme: one yellow tick for sent, two yellow ticks for delivered, and two green ticks for read
+- The five-screen theme system is deployed to the iPhone-accessible web app at `https://bizchat-wine.vercel.app`; production returned HTTP 200 and the phone-sized live visual check passed with no browser errors
+- The simplified tap-anywhere People card layout is deployed to the same Vercel production link and included in the latest APK
+- Self-service profile-photo upload is deployed end to end: Vercel frontend plus a narrow production VPS route that enforces authentication, active-user ownership, and company-scoped photo reads
+- Android release `DevChat-1.5.1-profile-photo.apk` was built with package `com.devsoftmc.bizchat`, version code `16`, production API/realtime endpoints, tap-anywhere People cards, self-service profile-photo upload, and the existing compatible sideload signing key
+
+## Deferred Settings Roadmap — Implement One by One
+
+1. **Account** — profile photo, personal details, change password, sign out, and later sign out from all devices
+2. **Notifications** — master switch plus separate message, group-message, and call controls; sound, vibration, test alert, and later per-conversation mute
+3. **Privacy** — controls for online status, last seen, read receipts, and company-colleague profile-photo visibility while preserving mandatory recipient-only chat access
+4. **Language** — device-persisted language selection, centralized translations, and RTL support before enabling Arabic; initial language list must be agreed before implementation
+5. **Appearance** — retain System Default and the five existing themes, with optional text-size and compact/comfortable layout controls later
+
+Implementation order when work resumes: build the Settings section menu, complete Account and connect Appearance, add server-backed Notification preferences, add backend-enforced Privacy preferences, then implement Language/RTL. Verify each item on Vercel before Android and iPhone device testing. Appearance and language may begin as device preferences; account, notification, and privacy settings must remain server-backed for multi-device consistency.
+
 ## Tomorrow Start Point
-- Install the latest APK on two physical Android devices and verify token registration plus background notification delivery
+- Install `DevChat-1.5.6-full-screen-permission.apk` on the physical Android devices and verify full-screen permission, locked-screen ringing, photo upload, theme persistence, and existing messaging/calling behavior
+- Verify token registration plus background message and incoming-call delivery on two signed-in Android devices
 - Resume the deferred iOS Apple signing/APNs/physical-device checklist above after paid Apple Developer enrollment is active
 - Add backend integration tests using a disposable PostgreSQL test database
 - Continue with department update APIs after the mobile flow is verified
 
 ## Audio and Video Calling Progress
+
+Completed and deployed on 7 July 2026:
+
+- The user-facing app name is now Chatto across the mobile/web UI, native Android app label, permission prompts, browser notifications, and notification-channel text while legacy package, database, API, and deployment identifiers remain unchanged for compatibility
+- Group video calls now avoid a horizontal-only participant strip: one or two remote video participants stack vertically, while larger calls use the existing grid layout on Android and web
+- The host/caller ringing state now uses the same full-screen visual treatment as the receiver ringing screen, with a single Cancel action while waiting for participants to answer
+- Vercel production deployment `dpl_FTJcYJzRLRrSL2AT3e9362b94Jfv` is live at `https://bizchat-wine.vercel.app`; the web root serves title `Chatto`, and `/api/health` through the Vercel alias returned `status: ok`
+- Android release `Chatto-1.5.8-group-video-ringing.apk` uses package `com.devsoftmc.bizchat`, version code `23`, version name `1.5.8`, app label `Chatto`, production API/realtime endpoints, v2 signing, and no embedded `localhost:5001` or `10.0.2.2:5001` API endpoint
+- Vercel production deployment `dpl_ELXRVrFquroXEfpCdbt9ibety546` is live at `https://bizchat-wine.vercel.app`; Android release `Chatto-1.5.9-wifi-api-unread.apk` uses version code `24`, version name `1.5.9`, the Vercel API proxy for login/basic API, and the production realtime endpoint
+
+Completed and deployed on 5 July 2026:
+
+- Online presence now stays connected for the full authenticated app session instead of only while People or Direct Chat is mounted; legacy null Last Seen values fall back to the user's last login, and backend restart cleanup records a final Last Seen timestamp
+- Protected voice messages on web/iPhone now load through an authenticated blob URL, reactivate the audio subsystem before playback, and explicitly rewind after completion; an automated first-play/second-play regression passed without browser errors
+- The presence/Last Seen backend update is live under PM2 with backup `/opt/bizchat/backups/presence-audio-1.5.4-20260705-161631`, and the matching iPhone web release is live at `https://bizchat-wine.vercel.app`
+- Android release `DevChat-1.5.4-presence-audio-replay.apk` uses version code `19`, includes the production API and realtime endpoints, and passed TypeScript, Gradle, APK metadata, v2 signature, embedded-endpoint, and localhost-exclusion checks
+- Android locked-screen incoming calls now use a native high-priority FCM data handler that creates a call-category full-screen notification, wakes the display, and opens the existing authenticated Answer/Decline screen over the keyguard
+- The full-screen call implementation is preserved through Expo prebuild by `mobile/plugins/withIncomingCallFullscreen.js`; it adds the Android permission, Firebase service, notification channel, activity flags, and direct Firebase Messaging dependency
+- Production incoming-call pushes now use the Android data-only path with a 45-second expiry while retaining visible APNs alerts for iOS; the previous server file is backed up at `/opt/bizchat/backups/locked-screen-calls-20260705-2125`
+- Android release `DevChat-1.5.5-locked-screen-calls.apk` uses version code `20`, packages the full-screen call service and production endpoints, excludes localhost endpoints, and passed TypeScript, backend tests 29/29, Kotlin, Gradle, manifest, APK metadata, and v2 signature checks
+- Android release `DevChat-1.5.6-full-screen-permission.apk` uses version code `21` and detects Android 14+ full-screen-intent denial after sign-in; when blocked, DevChat explains why calls remain behind the keyguard and opens the app-specific full-screen notification special-access page
+- Settings now opens a reusable section menu with separate Appearance and Ringtones pages; Classic Ring, Soft Pulse, and Silent are stored per device and used for in-app incoming calls
+- Android incoming-call pushes use a dedicated maximum-importance `incoming_calls` channel with lock-screen visibility, call-style vibration, and the bundled `incoming_ring` sound; the production backend was backed up at `/opt/bizchat/backups/call-alerts-20260705-153` before activation
+- The iPhone web call screen now switches the host camera by recreating the local camera publication with the requested front/rear facing mode, and the updated web bundle is deployed at `https://bizchat-wine.vercel.app`
+- Android release `DevChat-1.5.3-call-alerts-settings-camera.apk` uses version code `18`, includes the production API endpoint and custom Android call sound resource, and passed TypeScript, Gradle, signature, metadata, and embedded-bundle verification
+- Online/Last Seen remains driven by authenticated Socket.IO presence with a 25-second disconnect grace period; the People and direct-chat screens consume the realtime update and API fallback fields
+
+Completed and deployed on 3 July 2026:
+
+- Users can create private custom groups by naming the group and selecting active company colleagues
+- Group conversations appear alongside direct conversations, support text, attachment, and voice messages, and show sender names inside group chat
+- Group audio and video calls invite every active group member; later invitees can still answer after the first member joins, and a guest can leave without ending the call for everyone
+- Native and web call rooms render all remote camera tracks in a participant grid
+- Host self-video now attaches from the local camera publication directly; Android also gives the local `RTCView` an explicit higher native `zOrder` so the guest video surface cannot cover the host preview
+- Backend tests, mobile TypeScript checking, production web export, and mocked mobile-width group creation/chat visual verification pass
+- Production backend and Vercel web were updated; Android release `DevChat-1.3.1-host-video-layer-fix.apk` uses version code `12` and includes the native video-layer fix
 
 Completed and deployed on 28 June 2026:
 
@@ -263,11 +337,11 @@ Completed and deployed on 28 June 2026:
 
 Remaining device work:
 
-- Build and test with two signed-in physical devices on separate networks, including microphone/camera permissions, reconnect, decline, and hang-up behavior
-- If an office Wi-Fi filter blocks `api.sahiproducts.com`, perform the first media test on mobile data; the current development network classifies that direct host incorrectly even though the same API works through the Vercel proxy
-- Native background incoming-call UI (iOS CallKit/PushKit and the Android equivalent) remains deferred as agreed; the current call screen works while DevChat is active and FCM provides the background alert
+- Install `DevChat-1.5.6-full-screen-permission.apk` on the receiving Android phone, sign in, select **Open settings** if DevChat reports that full-screen calls are blocked, enable the permission, and verify that an incoming call wakes the locked phone and displays Answer/Decline
+- Continue the two-device call checks on separate networks, including microphone/camera permissions, reconnect, decline, and hang-up behavior
+- Login/basic API requests now route through the Vercel proxy. If an office Wi-Fi filter still blocks `api.sahiproducts.com`, perform realtime/call media testing on mobile data because Socket.IO and LiveKit still use the direct API host.
+- Native iPhone full-screen incoming-call UI remains pending: iPhone Safari cannot run CallKit/PushKit, and a signed native iPhone build still needs paid Apple Developer signing, VoIP/PushKit entitlement, and APNs credentials
 
 ## Notes on Future Growth
-- Group naming and membership rules should be enforced in the application logic
 - External/vendor collaboration is a later-stage expansion, not the immediate MVP focus
 - Facility control features such as switch on/off controls and IP camera views should be treated as a separate future module with strict permissions and audit logging

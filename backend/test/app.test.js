@@ -9,6 +9,7 @@ process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL ??= 'postgresql://localhost:5432/bizchat_local';
 process.env.JWT_SECRET ??= 'test_secret_at_least_16_chars';
 process.env.CHAT_UPLOAD_DIR ??= '/tmp/bizchat-test-uploads';
+process.env.PROFILE_PHOTO_DIR ??= '/tmp/bizchat-test-profile-photos';
 
 const { createApp } = await import('../src/app.js');
 const { env } = await import('../src/config/env.js');
@@ -109,6 +110,43 @@ test('login offers only password-matched companies and issues a scoped token aft
   assert.equal(claims.role, 'user');
 });
 
+test('signed-in users can switch only to an active company linked by mobile or email', async () => {
+  const sourceCompanyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const targetCompanyId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const sourceUserId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const targetUser = {
+    id: '58206e63-d140-4d66-882f-e62d9ce3e450',
+    company_id: targetCompanyId,
+    first_name: 'Manoj',
+    last_name: 'Chendran',
+    mobile_number: '+919995764088',
+    email: 'manoj@example.com',
+    role: 'company_admin',
+    status: 'active',
+    company_name: 'iCON Systems',
+    company_slug: 'icon',
+    company_status: 'active',
+    password_hash: 'not-returned',
+  };
+  const token = jwt.sign({ sub: sourceUserId, companyId: sourceCompanyId, role: 'user' }, env.JWT_SECRET);
+  const db = fakeDb(async (sql) => {
+    if (sql.includes('WITH source_user AS')) return { rows: [targetUser] };
+    return { rows: [] };
+  });
+
+  const response = await request(createApp(db))
+    .post('/api/auth/switch-company')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ companyId: targetCompanyId });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.user.company_id, targetCompanyId);
+  assert.equal(response.body.user.company_slug, 'icon');
+  const claims = jwt.verify(response.body.token, env.JWT_SECRET);
+  assert.equal(claims.sub, targetUser.id);
+  assert.equal(claims.companyId, targetCompanyId);
+});
+
 test('protected routes require a bearer token', async () => {
   const response = await request(createApp(fakeDb())).get('/api/companies/current');
   assert.equal(response.status, 401);
@@ -143,6 +181,87 @@ test('only super admins can create another company', async () => {
   assert.equal(response.body.error.code, 'forbidden');
 });
 
+test('company administrators can assign a normal user as company admin', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const adminId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const userId = '58206e63-d140-4d66-882f-e62d9ce3e450';
+  const token = jwt.sign({ sub: adminId, companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const client = {
+    async query(sql) {
+      if (sql.includes('SELECT id, role FROM users')) return { rows: [{ id: userId, role: 'user' }] };
+      if (sql.includes('UPDATE users SET')) return { rows: [{ id: userId, company_id: companyId, role: 'company_admin', status: 'active' }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = { query: (...args) => client.query(...args), connect: async () => client };
+
+  const response = await request(createApp(db))
+    .patch(`/api/users/${userId}`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ role: 'company_admin' });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.user.role, 'company_admin');
+});
+
+test('company administrators can delete another normal user but not themselves', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const adminId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const userId = '58206e63-d140-4d66-882f-e62d9ce3e450';
+  const token = jwt.sign({ sub: adminId, companyId, role: 'company_admin' }, env.JWT_SECRET);
+  let deactivated = false;
+  let devicesRevoked = false;
+  const db = fakeDb(async (sql) => {
+    if (sql.includes('SELECT id, role FROM users')) return { rows: [{ id: userId, role: 'user' }] };
+    if (sql.includes("UPDATE users SET status = 'inactive'")) deactivated = true;
+    if (sql.includes("UPDATE user_devices SET status = 'revoked'")) devicesRevoked = true;
+    return { rows: [] };
+  });
+
+  const response = await request(createApp(db))
+    .delete(`/api/users/${userId}`)
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.deleted, true);
+  assert.equal(deactivated, true);
+  assert.equal(devicesRevoked, true);
+
+  const selfResponse = await request(createApp(db))
+    .delete(`/api/users/${adminId}`)
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(selfResponse.status, 400);
+  assert.equal(selfResponse.body.error.code, 'self_delete');
+});
+
+test('users can upload only their own company-scoped profile photo', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let updatedValues;
+  const db = fakeDb(async (sql, values) => {
+    if (sql.includes('SELECT id, profile_photo_url')) return { rows: [{ id: userId, profile_photo_url: null }] };
+    if (sql.includes('UPDATE users SET profile_photo_url')) {
+      updatedValues = values;
+      return { rows: [{ id: userId, profile_photo_url: values[0] }] };
+    }
+    return { rows: [] };
+  });
+
+  try {
+    const response = await request(createApp(db))
+      .post('/api/users/me/photo')
+      .set('Authorization', `Bearer ${token}`)
+      .attach('file', Buffer.from('profile-image'), { filename: 'profile.png', contentType: 'image/png' });
+
+    assert.equal(response.status, 200);
+    assert.match(response.body.user.profile_photo_url, new RegExp(`^/users/${userId}/photo/.+\\.png$`));
+    assert.deepEqual(updatedValues.slice(1), [userId, companyId]);
+  } finally {
+    await rm(process.env.PROFILE_PHOTO_DIR, { recursive: true, force: true });
+  }
+});
+
 test('direct-chat messages are hidden from users who are not recipients', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const outsiderId = '6975b187-ad72-42df-bb73-85ea968c5722';
@@ -171,10 +290,12 @@ test('conversation recipients can upload a private attachment', async () => {
   const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
   const attachmentId = '55ac614f-a519-4755-93d1-5d5e638c1d38';
   const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let statusSql;
   const client = {
     async query(sql) {
       if (sql.includes('INSERT INTO messages')) return { rows: [{ id: messageId, conversation_id: conversationId, sender_id: userId, message_type: 'file', content: null, edited_at: null, created_at: new Date().toISOString() }] };
       if (sql.includes('INSERT INTO attachments')) return { rows: [{ id: attachmentId, file_name: 'hello.txt', mime_type: 'text/plain', file_size: 5 }] };
+      if (sql.includes('INSERT INTO message_statuses')) statusSql = sql;
       return { rows: [] };
     },
     release() {},
@@ -192,6 +313,8 @@ test('conversation recipients can upload a private attachment', async () => {
 
     assert.equal(response.status, 201);
     assert.equal(response.body.message.attachments[0].file_name, 'hello.txt');
+    assert.match(statusSql, /SELECT \$1, cm\.user_id, 'sent'/);
+    assert.doesNotMatch(statusSql, /'delivered'/);
   } finally {
     await rm(process.env.CHAT_UPLOAD_DIR, { recursive: true, force: true });
   }
@@ -264,6 +387,163 @@ test('mark-read updates only the signed-in recipient conversation state', async 
   assert.deepEqual(updateValues, [conversationId, companyId, userId]);
 });
 
+test('mark-delivered advances only sent messages for the signed-in recipient', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const senderId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
+  const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let updateSql;
+  let updateValues;
+  let queryNumber = 0;
+  const db = fakeDb(async (sql, values) => {
+    queryNumber += 1;
+    if (queryNumber === 1) return { rows: [{ id: conversationId }] };
+    updateSql = sql;
+    updateValues = values;
+    return { rows: [{ message_id: '004c8766-31f7-42bd-8c4a-5c7542019f0b', sender_id: senderId }] };
+  });
+
+  const response = await request(createApp(db))
+    .post(`/api/conversations/${conversationId}/delivered`)
+    .set('Authorization', `Bearer ${token}`);
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.deliveredCount, 1);
+  assert.match(updateSql, /status\.status = 'sent'/);
+  assert.deepEqual(updateValues, [conversationId, companyId, userId]);
+});
+
+test('conversation members can forward voice messages with their attachments', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const sourceConversationId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const targetConversationId = '6b99ca34-48b5-4bbf-8910-3948db41c991';
+  const sourceMessageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
+  const forwardedMessageId = '94cff65f-8b07-4872-99c7-a42850621b1e';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let attachmentCopyValues;
+  const client = {
+    async query(sql, values) {
+      if (sql.includes('SELECT id, message_type, content, metadata')) {
+        return { rows: [{ id: sourceMessageId, message_type: 'audio', content: null, metadata: {} }] };
+      }
+      if (sql.includes('INSERT INTO messages')) {
+        return { rows: [{ id: forwardedMessageId, conversation_id: targetConversationId, sender_id: userId, message_type: 'audio', content: null, metadata: { forwardedFromMessageId: sourceMessageId }, edited_at: null, created_at: new Date().toISOString() }] };
+      }
+      if (sql.includes('INSERT INTO attachments')) {
+        attachmentCopyValues = values;
+        return { rows: [{ id: '55ac614f-a519-4755-93d1-5d5e638c1d38', file_name: 'voice.m4a', mime_type: 'audio/mp4', file_size: 1200 }] };
+      }
+      if (sql.includes('INSERT INTO message_statuses')) return { rows: [{ user_id: userId }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = {
+    async query(sql) {
+      if (sql.includes('FROM conversations c')) return { rows: [{ id: sourceConversationId }] };
+      return { rows: [] };
+    },
+    async connect() { return client; },
+  };
+
+  const response = await request(createApp(db))
+    .post(`/api/conversations/${sourceConversationId}/messages/${sourceMessageId}/forward`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ targetConversationId });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.message.message_type, 'audio');
+  assert.equal(response.body.message.attachments[0].file_name, 'voice.m4a');
+  assert.deepEqual(attachmentCopyValues, [forwardedMessageId, userId, sourceMessageId, companyId]);
+});
+
+test('users cannot delete messages sent by another conversation member', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const otherUserId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
+  const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const db = fakeDb(async (sql) => {
+    if (sql.includes('FROM conversations c')) return { rows: [{ id: conversationId }] };
+    if (sql.includes('SELECT id, sender_id')) return { rows: [{ id: messageId, sender_id: otherUserId }] };
+    return { rows: [] };
+  });
+
+  const response = await request(createApp(db))
+    .delete(`/api/conversations/${conversationId}/messages/${messageId}`)
+    .set('Authorization', `Bearer ${token}`);
+
+  assert.equal(response.status, 403);
+  assert.equal(response.body.error.code, 'message_delete_forbidden');
+});
+
+test('message senders can soft-delete their own message and refresh the conversation preview', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let deleteValues;
+  let conversationRefreshSql;
+  const client = {
+    async query(sql, values) {
+      if (sql.includes('UPDATE messages')) deleteValues = values;
+      if (sql.includes('UPDATE conversations')) conversationRefreshSql = sql;
+      if (sql.includes('SELECT user_id FROM conversation_members')) return { rows: [{ user_id: userId }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = {
+    async query(sql) {
+      if (sql.includes('FROM conversations c')) return { rows: [{ id: conversationId }] };
+      if (sql.includes('SELECT id, sender_id')) return { rows: [{ id: messageId, sender_id: userId }] };
+      return { rows: [] };
+    },
+    async connect() { return client; },
+  };
+
+  const response = await request(createApp(db))
+    .delete(`/api/conversations/${conversationId}/messages/${messageId}`)
+    .set('Authorization', `Bearer ${token}`);
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.deleted, true);
+  assert.deepEqual(deleteValues, [userId, messageId, conversationId, companyId]);
+  assert.match(conversationRefreshSql, /latest\.deleted_at IS NULL/);
+});
+
+test('users can create a private group conversation with active company colleagues', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const memberId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
+  const groupId = '55ac614f-a519-4755-93d1-5d5e638c1d38';
+  const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const client = {
+    async query(sql) {
+      if (sql.includes('SELECT id FROM users')) return { rows: [{ id: userId }, { id: memberId }] };
+      if (sql.includes('INSERT INTO groups')) return { rows: [{ id: groupId, name: 'Operations', description: 'Daily coordination', created_at: new Date().toISOString() }] };
+      if (sql.includes('INSERT INTO conversations')) return { rows: [{ id: conversationId, group_id: groupId, conversation_type: 'group', title: 'Operations', created_at: new Date().toISOString(), last_message_at: null }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = { async query() { return { rows: [] }; }, async connect() { return client; } };
+
+  const response = await request(createApp(db))
+    .post('/api/conversations/groups')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name: 'Operations', description: 'Daily coordination', memberIds: [memberId] });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.conversation.conversation_type, 'group');
+  assert.equal(response.body.conversation.member_count, 2);
+});
+
 test('authenticated users can register a push token for their device', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
@@ -282,7 +562,7 @@ test('authenticated users can register a push token for their device', async () 
 
   assert.equal(response.status, 201);
   assert.equal(response.body.device.device_type, 'android');
-  assert.deepEqual(insertValues, [companyId, userId, 'android', 'Pixel', 'fcm-token-with-enough-characters']);
+  assert.deepEqual(insertValues, [userId, companyId, 'android', 'Pixel', 'fcm-token-with-enough-characters']);
 });
 
 test('authenticated users can revoke their own device push token', async () => {
@@ -303,7 +583,7 @@ test('authenticated users can revoke their own device push token', async () => {
 
   assert.equal(response.status, 200);
   assert.equal(response.body.revoked, true);
-  assert.deepEqual(updateValues, [companyId, userId, pushToken]);
+  assert.deepEqual(updateValues, [userId, companyId, pushToken]);
 });
 
 test('users can register public encryption keys only for their own active device', async () => {
@@ -396,7 +676,7 @@ test('users cannot start a call outside their direct conversation', async () => 
 
   assert.equal(response.status, 404);
   assert.equal(response.body.error.code, 'not_found');
-  assert.deepEqual(membershipValues, [conversationId, companyId, userId, participantId]);
+  assert.deepEqual(membershipValues, [conversationId, companyId, userId]);
 });
 
 test('users can start a call without an ambiguous PostgreSQL call-type parameter', async () => {
@@ -409,12 +689,12 @@ test('users can start a call without an ambiguous PostgreSQL call-type parameter
   let eventQuery;
   const client = {
     async query(sql) {
-      if (sql.includes('SELECT c.id, target.first_name')) return { rows: [{ id: conversationId }] };
+      if (sql.includes('ARRAY_AGG(member.user_id')) return { rows: [{ id: conversationId, conversation_type: 'direct', group_id: null, participant_ids: [userId, participantId] }] };
       if (sql.includes('SELECT c.id\n         FROM calls')) return { rows: [] };
       if (sql.includes('INSERT INTO calls')) {
         return { rows: [{ id: callId, company_id: companyId, conversation_id: conversationId, created_by: userId, call_type: 'audio', status: 'ringing' }] };
       }
-      if (sql.includes('INSERT INTO call_events')) eventQuery = sql;
+      if (sql.includes('INSERT INTO call_events') && sql.includes('jsonb_build_object')) eventQuery = sql;
       return { rows: [] };
     },
     release() {},
@@ -434,6 +714,38 @@ test('users can start a call without an ambiguous PostgreSQL call-type parameter
   assert.match(eventQuery, /\$3::text/);
 });
 
+test('group calls invite every active group conversation member', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const firstMemberId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
+  const secondMemberId = '55ac614f-a519-4755-93d1-5d5e638c1d38';
+  const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
+  const groupId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
+  const callId = 'f60b14a4-a95f-46bb-95cf-8ec0f385ea9b';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let participantValues;
+  const client = {
+    async query(sql, values) {
+      if (sql.includes('ARRAY_AGG(member.user_id')) return { rows: [{ id: conversationId, conversation_type: 'group', group_id: groupId, participant_ids: [userId, firstMemberId, secondMemberId] }] };
+      if (sql.includes('WHERE company_id = $1 AND conversation_id = $2')) return { rows: [] };
+      if (sql.includes('INSERT INTO calls')) return { rows: [{ id: callId, company_id: companyId, conversation_id: conversationId, group_id: groupId, created_by: userId, call_type: 'video', status: 'ringing' }] };
+      if (sql.includes('INSERT INTO call_participants')) participantValues = values;
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = { async query() { return { rows: [] }; }, async connect() { return client; } };
+
+  const response = await request(createApp(db))
+    .post('/api/calls')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ conversationId, callType: 'video' });
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(response.body.call.participant_ids, [userId, firstMemberId, secondMemberId]);
+  assert.deepEqual(participantValues[2], [userId, firstMemberId, secondMemberId]);
+});
+
 test('starting a new call replaces an abandoned active call between the same users', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
@@ -445,7 +757,7 @@ test('starting a new call replaces an abandoned active call between the same use
   let replacementValues;
   const client = {
     async query(sql, values) {
-      if (sql.includes('SELECT c.id, target.first_name')) return { rows: [{ id: conversationId }] };
+      if (sql.includes('ARRAY_AGG(member.user_id')) return { rows: [{ id: conversationId, conversation_type: 'direct', group_id: null, participant_ids: [userId, participantId] }] };
       if (sql.includes('FOR UPDATE OF c')) return { rows: [{ id: abandonedCallId }] };
       if (sql.includes("SET status = 'ended'")) {
         replacementValues = values;
@@ -480,16 +792,18 @@ test('users can end a call without ambiguous PostgreSQL status or reason values'
   const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let updateQuery;
   let eventQuery;
+  let ended = false;
   const db = fakeDb(async (sql) => {
     if (sql.includes('UPDATE calls c')) {
       updateQuery = sql;
+      ended = true;
       return { rows: [{ id: callId }] };
     }
     if (sql.includes('INSERT INTO call_events')) {
       eventQuery = sql;
       return { rows: [] };
     }
-    return { rows: [{ id: callId, status: 'ended', participant_ids: [userId] }] };
+    return { rows: [{ id: callId, status: ended ? 'ended' : 'ongoing', created_by: userId, group_id: null, participant_ids: [userId] }] };
   });
 
   const response = await request(createApp(db))
@@ -501,6 +815,124 @@ test('users can end a call without ambiguous PostgreSQL status or reason values'
   assert.equal(response.body.call.status, 'ended');
   assert.match(updateQuery, /CASE WHEN c\.status/);
   assert.match(eventQuery, /\$3::text/);
+});
+
+test('users can create a company-scoped meeting with active participants', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const organizerId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const participantId = '58206e63-d140-4d66-882f-e62d9ce3e450';
+  const meetingId = '68206e63-d140-4d66-882f-e62d9ce3e451';
+  const token = jwt.sign({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
+  const startsAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const meeting = {
+    id: meetingId,
+    company_id: companyId,
+    organizer_id: organizerId,
+    title: 'Product review',
+    starts_at: startsAt,
+    duration_minutes: 30,
+    notes: 'Review milestone',
+    status: 'scheduled',
+    organizer_first_name: 'Manoj',
+    organizer_last_name: 'Chendran',
+    participants: [{ id: participantId, first_name: 'Arun', last_name: 'Kumar', job_title: 'Coordinator', status: 'invited' }],
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  const insertValues = [];
+  const db = fakeDb(async (sql, values) => {
+    if (sql.includes('SELECT id FROM users')) return { rows: [{ id: participantId }] };
+    if (sql.includes('INSERT INTO meetings')) { insertValues.push(values); return { rows: [] }; }
+    if (sql.includes('INSERT INTO meeting_participants')) return { rows: [] };
+    if (sql.includes('WHERE meeting.id = $1')) return { rows: [meeting] };
+    if (sql.includes('SELECT company.name AS company_name')) return { rows: [] };
+    return { rows: [] };
+  });
+
+  const response = await request(createApp(db))
+    .post('/api/meetings')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ title: 'Product review', startsAt, durationMinutes: 30, notes: 'Review milestone', participantIds: [participantId] });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.meeting.title, 'Product review');
+  assert.equal(response.body.meeting.participants[0].id, participantId);
+  assert.equal(insertValues[0][1], companyId);
+  assert.equal(insertValues[0][2], organizerId);
+});
+
+test('meeting creation rejects the organizer as a participant', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const organizerId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const token = jwt.sign({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
+  const response = await request(createApp(fakeDb()))
+    .post('/api/meetings')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ title: 'Product review', startsAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(), durationMinutes: 30, participantIds: [organizerId] });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.error.code, 'invalid_participants');
+});
+
+test('meeting organizers can update meeting details and participants', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const organizerId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const participantId = '58206e63-d140-4d66-882f-e62d9ce3e450';
+  const meetingId = '68206e63-d140-4d66-882f-e62d9ce3e451';
+  const token = jwt.sign({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
+  const startsAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  let updateValues;
+  const updatedMeeting = {
+    id: meetingId,
+    company_id: companyId,
+    organizer_id: organizerId,
+    title: 'Updated product review',
+    starts_at: startsAt,
+    duration_minutes: 45,
+    notes: 'Updated agenda',
+    status: 'scheduled',
+    organizer_first_name: 'Manoj',
+    organizer_last_name: 'Chendran',
+    participants: [{ id: participantId, first_name: 'Arun', last_name: 'Kumar', job_title: 'Coordinator', status: 'invited' }],
+  };
+  const db = fakeDb(async (sql, values) => {
+    if (sql.includes('SELECT id FROM meetings')) return { rows: [{ id: meetingId }] };
+    if (sql.includes('SELECT id FROM users')) return { rows: [{ id: participantId }] };
+    if (sql.includes('UPDATE meetings')) { updateValues = values; return { rows: [] }; }
+    if (sql.includes('DELETE FROM meeting_participants') || sql.includes('INSERT INTO meeting_participants')) return { rows: [] };
+    if (sql.includes('WHERE meeting.id = $1')) return { rows: [updatedMeeting] };
+    if (sql.includes('SELECT company.name AS company_name')) return { rows: [] };
+    return { rows: [] };
+  });
+
+  const response = await request(createApp(db))
+    .put(`/api/meetings/${meetingId}`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ title: 'Updated product review', startsAt, durationMinutes: 45, notes: 'Updated agenda', participantIds: [participantId] });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.meeting.title, 'Updated product review');
+  assert.deepEqual(updateValues.slice(0, 3), [meetingId, companyId, organizerId]);
+  assert.deepEqual(updateValues.slice(3), ['Updated product review', startsAt, 45, 'Updated agenda']);
+});
+
+test('meeting lists are scoped to the signed-in organizer or participant', async () => {
+  const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
+  const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
+  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  let queryValues;
+  const db = fakeDb(async (sql, values) => {
+    if (sql.includes('ORDER BY meeting.starts_at ASC')) {
+      queryValues = values;
+      return { rows: [{ id: '68206e63-d140-4d66-882f-e62d9ce3e451', title: 'Product review', participants: [] }] };
+    }
+    return { rows: [] };
+  });
+  const response = await request(createApp(db))
+    .get('/api/meetings')
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.meetings[0].title, 'Product review');
+  assert.deepEqual(queryValues, [companyId, userId]);
 });
 
 test('LiveKit tokens are short-lived and scoped to one room', async () => {

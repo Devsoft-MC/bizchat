@@ -1,11 +1,25 @@
 import { chromium } from 'playwright-core';
+import { readFile } from 'node:fs/promises';
 
 const password = process.env.BIZCHAT_ADMIN_PASSWORD;
 const mobileNumber = process.env.BIZCHAT_ADMIN_MOBILE || '9995764088';
 const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
 const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
+const mockGroup = process.env.BIZCHAT_VISUAL_GROUP === '1';
+const mockPeople = process.env.BIZCHAT_VISUAL_PEOPLE === '1';
+const mockWorkspace = process.env.BIZCHAT_VISUAL_WORKSPACE === '1';
+const mockCalendar = process.env.BIZCHAT_VISUAL_CALENDAR === '1';
+const mockCalls = process.env.BIZCHAT_VISUAL_CALLS === '1';
+const mockInbox = process.env.BIZCHAT_VISUAL_INBOX === '1';
+const mockSettings = process.env.BIZCHAT_VISUAL_SETTINGS === '1';
+const mockIncomingCall = process.env.BIZCHAT_VISUAL_INCOMING_CALL === '1';
+const mockVoice = process.env.BIZCHAT_VISUAL_VOICE === '1';
+const mockChatOffline = process.env.BIZCHAT_VISUAL_CHAT_OFFLINE === '1';
+const mockChat = process.env.BIZCHAT_VISUAL_CHAT === '1' || mockChatOffline || mockVoice;
+const mockAuthenticated = mockAdmin || mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall;
 const webUrl = process.env.BIZCHAT_WEB_URL || 'http://localhost:8081';
+const voiceFixture = mockVoice ? await readFile(new URL('../assets/sounds/incoming-ring.wav', import.meta.url)) : null;
 
 const browser = await chromium.launch({
   executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -13,26 +27,77 @@ const browser = await chromium.launch({
 });
 
 try {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || 390), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1 });
   const browserErrors = [];
   page.on('console', (message) => {
-    if (message.type() === 'error') browserErrors.push(message.text());
+    const expectedMockRealtimeFailure = mockAuthenticated && message.text().includes('WebSocket connection');
+    if (message.type() === 'error' && !expectedMockRealtimeFailure) browserErrors.push(message.text());
   });
 
-  if (mockAdmin) {
+  if (mockAuthenticated) {
     const company = { id: '10000000-0000-0000-0000-000000000000', name: 'Jaab Family', slug: 'jaab', country: 'Saudi Arabia', timezone: 'Asia/Riyadh', logo_url: null };
-    const admin = { id: '20000000-0000-0000-0000-000000000000', company_id: company.id, first_name: 'Super', last_name: 'Admin', employee_code: null, job_title: 'Administrator', mobile_number: '+966500000000', username: null, country_code: 'SA', timezone: 'Asia/Riyadh', email: null, role: 'super_admin', status: 'active', department_names: [], department_ids: [] };
+    const admin = { id: '20000000-0000-0000-0000-000000000000', company_id: company.id, first_name: 'Super', last_name: 'Admin', employee_code: null, job_title: 'Administrator', mobile_number: '+966500000000', username: null, country_code: 'SA', timezone: 'Asia/Riyadh', email: null, role: 'super_admin', status: 'active', department_names: [], department_ids: [], is_online: false, last_seen_at: '2026-07-03T08:00:00.000Z' };
     const user = { ...admin, id: '30000000-0000-0000-0000-000000000000', first_name: 'Divya', last_name: 'Manoj', job_title: 'Manager', mobile_number: '+919956564088', role: 'user', department_names: ['Management'] };
+    const colleague = { ...user, id: '40000000-0000-0000-0000-000000000000', first_name: 'Arun', last_name: 'Kumar', job_title: 'Coordinator', is_online: !mockChatOffline, last_seen_at: mockChatOffline ? '2026-07-03T08:00:00.000Z' : null };
+    let groupCreated = false;
+    let createdMeeting = null;
     await page.addInitScript(({ tokenKey, companyKey, companyValue }) => {
       window.localStorage.setItem(tokenKey, 'visual-check-token');
       window.localStorage.setItem(companyKey, JSON.stringify(companyValue));
     }, { tokenKey: 'bizchat_admin_token', companyKey: 'bizchat_last_company', companyValue: company });
     await page.route('**/api/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
+      const method = route.request().method();
+      if (mockVoice && path.endsWith('/attachments/85000000-0000-0000-0000-000000000000') && method === 'GET') {
+        if (route.request().headers().authorization !== 'Bearer visual-check-token') throw new Error('Voice message request is missing authentication');
+        await route.fulfill({ status: 200, contentType: 'audio/wav', body: voiceFixture });
+        return;
+      }
+      if (mockGroup && path.endsWith('/conversations/groups') && method === 'POST') groupCreated = true;
+      const group = { id: '50000000-0000-0000-0000-000000000000', group_id: '60000000-0000-0000-0000-000000000000', conversation_type: 'group', title: 'Operations', group_name: 'Operations', group_description: 'Daily coordination', member_count: 3, created_at: new Date().toISOString(), last_message_at: null };
       const body = path.endsWith('/auth/me')
-        ? { user: admin }
+        ? { user: (mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall) ? user : admin }
         : path.endsWith('/companies/current')
           ? { company }
+          : path.endsWith('/users/directory')
+            ? { users: [admin, colleague] }
+          : path.endsWith('/conversations/groups') && method === 'POST'
+            ? { conversation: group }
+          : mockChat && path.endsWith('/conversations/direct') && method === 'POST'
+            ? { conversation: { id: '70000000-0000-0000-0000-000000000000', created_at: new Date().toISOString(), last_message_at: new Date().toISOString(), participant: colleague } }
+          : path.endsWith('/conversations')
+            ? { conversations: groupCreated ? [{ ...group, last_message_id: null, last_message_sender_id: null, last_message_type: null, last_message_content: null, unread_count: 0, participant_id: null, participant_first_name: null, participant_last_name: null, participant_job_title: null, participant_profile_photo_url: null }] : (mockInbox || mockWorkspace) ? [{ id: '70000000-0000-0000-0000-000000000000', conversation_type: 'direct', title: 'Arun Kumar', participant_id: colleague.id, participant_first_name: colleague.first_name, participant_last_name: colleague.last_name, participant_job_title: colleague.job_title, participant_profile_photo_url: null, participant_is_online: true, participant_last_seen_at: null, last_message_id: '84000000-0000-0000-0000-000000000000', last_message_sender_id: colleague.id, last_message_type: 'text', last_message_content: 'Can we review the plan today?', last_message_at: '2026-07-04T08:15:00.000Z', unread_count: 2 }] : [] }
+          : path.includes('/conversations/') && path.endsWith('/messages')
+            ? { messages: mockChat ? [
+              { id: '81000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', sender_id: user.id, message_type: 'text', content: 'Sent message', edited_at: null, created_at: '2026-07-03T09:00:00.000Z', delivery_status: 'sent', attachments: [] },
+              { id: '82000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', sender_id: user.id, message_type: 'text', content: 'Delivered message', edited_at: null, created_at: '2026-07-03T09:01:00.000Z', delivery_status: 'delivered', attachments: [] },
+              { id: '83000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', sender_id: user.id, message_type: 'text', content: 'Read message', edited_at: null, created_at: '2026-07-03T09:02:00.000Z', delivery_status: 'read', attachments: [] },
+              ...(mockVoice ? [{ id: '84000000-0000-0000-0000-000000000001', conversation_id: '70000000-0000-0000-0000-000000000000', sender_id: colleague.id, message_type: 'audio', content: null, edited_at: null, created_at: '2026-07-03T09:03:00.000Z', delivery_status: null, attachments: [{ id: '85000000-0000-0000-0000-000000000000', file_name: 'voice-message.wav', mime_type: 'audio/wav', file_size: voiceFixture.length }] }] : []),
+            ] : [] }
+          : path.endsWith('/calls/history')
+            ? { calls: mockCalls ? [{ id: '91000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', created_by: user.id, call_type: 'video', status: 'ended', participant_status: 'accepted', caller_first_name: user.first_name, caller_last_name: user.last_name, started_at: '2026-07-12T08:00:00.000Z', ended_at: '2026-07-12T08:12:30.000Z', end_reason: 'completed', created_at: '2026-07-12T08:00:00.000Z' }, { id: '92000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', created_by: colleague.id, call_type: 'audio', status: 'missed', participant_status: 'missed', caller_first_name: colleague.first_name, caller_last_name: colleague.last_name, started_at: null, ended_at: null, end_reason: 'unanswered', created_at: '2026-07-11T09:30:00.000Z' }] : [] }
+          : path.includes('/meetings/') && method === 'PUT'
+            ? (() => {
+              const input = route.request().postDataJSON();
+              createdMeeting = { ...createdMeeting, title: input.title, starts_at: input.startsAt, duration_minutes: input.durationMinutes, notes: input.notes, updated_at: new Date().toISOString() };
+              return { meeting: createdMeeting };
+            })()
+          : path.endsWith('/meetings') && method === 'POST'
+            ? (() => {
+              const input = route.request().postDataJSON();
+              createdMeeting = { id: '93000000-0000-0000-0000-000000000000', company_id: company.id, organizer_id: user.id, title: input.title, starts_at: input.startsAt, duration_minutes: input.durationMinutes, notes: input.notes, status: 'scheduled', organizer_first_name: user.first_name, organizer_last_name: user.last_name, participants: [{ id: colleague.id, first_name: colleague.first_name, last_name: colleague.last_name, job_title: colleague.job_title, status: 'invited' }], created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+              return { meeting: createdMeeting };
+            })()
+          : path.endsWith('/meetings')
+            ? { meetings: createdMeeting ? [createdMeeting] : [] }
+          : path.endsWith('/calls/incoming') && mockIncomingCall
+            ? { call: { id: '90000000-0000-0000-0000-000000000000', company_id: company.id, company_name: 'Sri Vallavan Finance', company_slug: 'finance', conversation_id: '70000000-0000-0000-0000-000000000000', group_id: null, group_name: null, created_by: colleague.id, call_type: 'audio', status: 'ringing', caller_first_name: 'Marcus', caller_last_name: 'Reeves', created_at: new Date().toISOString() } }
+          : path.endsWith('/calls/incoming')
+            ? { call: null }
+          : path.includes('/users/') && method === 'PATCH'
+            ? { user: { ...user, role: route.request().postDataJSON()?.role || user.role } }
+          : path.includes('/users/') && method === 'DELETE'
+            ? { deleted: true, userId: user.id }
           : path.endsWith('/users')
             ? { users: [admin, user] }
             : {};
@@ -54,27 +119,149 @@ try {
   }
 
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
-  if (mockAdmin) {
+  if (mockIncomingCall) {
+    await page.getByText('Incoming Voice Call', { exact: true }).waitFor();
+    await page.getByText('Sri Vallavan Finance', { exact: true }).waitFor();
+    await page.getByText('Marcus Reeves', { exact: true }).waitFor();
+    await page.screenshot({ path: '/tmp/devchat-incoming-call.png', fullPage: true });
+  } else if (mockSettings) {
+    const settingsNav = page.getByRole('button', { name: 'Settings' });
+    await settingsNav.waitFor();
+    await settingsNav.click();
+    await page.getByRole('button', { name: 'Upload or change profile photo' }).waitFor();
+    await page.getByRole('button', { name: 'Open appearance settings' }).waitFor();
+    await page.getByRole('button', { name: 'Calendar' }).waitFor();
+    await page.getByRole('button', { name: 'Calls' }).waitFor();
+    await page.screenshot({ path: '/tmp/devchat-settings-menu.png', fullPage: true });
+    await page.getByRole('button', { name: 'Open appearance settings' }).click();
+    await page.getByRole('radio', { name: 'Use Royal Purple theme' }).click();
+    await page.getByRole('button', { name: 'Back to settings' }).click();
+    await page.getByRole('button', { name: 'Open ringtone settings' }).click();
+    await page.getByRole('radio', { name: 'Use Soft Pulse ringtone' }).click();
+    await page.screenshot({ path: '/tmp/devchat-ringtone-settings.png', fullPage: true });
+  } else if (mockWorkspace) {
+    await page.getByRole('button', { name: 'Calendar' }).waitFor();
+    await page.getByRole('button', { name: 'Calls' }).waitFor();
+    await page.getByRole('button', { name: 'Open conversation with Arun Kumar' }).waitFor();
+    await page.screenshot({ path: '/tmp/devchat-workspace.png', fullPage: true });
+  } else if (mockCalendar) {
+    await page.getByRole('button', { name: 'Calendar' }).click();
+    await page.getByRole('button', { name: 'Schedule new meeting' }).click();
+    const expectedStart = new Date();
+    expectedStart.setSeconds(0, 0);
+    expectedStart.setMinutes(Math.floor(expectedStart.getMinutes() / 30) * 30 + 30);
+    const expectedDefaultTime = `${String(expectedStart.getHours()).padStart(2, '0')}:${String(expectedStart.getMinutes()).padStart(2, '0')}`;
+    const actualDefaultTime = await page.getByLabel('Meeting time').getAttribute('value');
+    if (actualDefaultTime !== expectedDefaultTime) throw new Error(`Expected default meeting time ${expectedDefaultTime}, received ${actualDefaultTime}`);
+    await page.getByLabel('Meeting title').fill('Product review');
+    await page.getByLabel('Meeting date').fill('2026-07-14');
+    await page.getByLabel('Meeting time').fill('10:30');
+    await page.getByLabel('Search meeting participants').fill('Arun');
+    await page.getByRole('checkbox', { name: 'Add Arun Kumar to meeting' }).click();
+    await page.getByLabel('Meeting notes').fill('Review the first redesign milestone');
+    await page.getByRole('button', { name: 'Save meeting' }).click();
+    await page.getByText('Product review', { exact: true }).waitFor();
+    await page.getByText('With Arun Kumar', { exact: true }).waitFor();
+    await page.getByText('Meeting created and 1 participant notified.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Edit meeting Product review' }).click();
+    await page.getByLabel('Meeting title').fill('Product review updated');
+    await page.getByRole('button', { name: 'Update meeting' }).click();
+    await page.getByText('Product review updated', { exact: true }).waitFor();
+    await page.getByText('Meeting updated and 1 participant notified.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Chats' }).click();
+    if (await page.getByText('Meeting updated and 1 participant notified.', { exact: true }).count()) throw new Error('Meeting notice is visible outside Calendar');
+    await page.getByRole('button', { name: 'Calendar' }).click();
+    await page.screenshot({ path: '/tmp/devchat-calendar.png', fullPage: true });
+  } else if (mockCalls) {
+    await page.getByRole('button', { name: 'Calls' }).click();
+    await page.getByText('Recent calls', { exact: true }).waitFor();
+    await page.getByText('Outgoing · Video · 12m 30s', { exact: true }).waitFor();
+    await page.getByText('Incoming · Audio', { exact: true }).waitFor();
+    await page.screenshot({ path: '/tmp/devchat-calls.png', fullPage: true });
+  } else if (mockInbox) {
+    const notificationsNav = page.getByRole('button', { name: 'Open notifications' });
+    await notificationsNav.waitFor();
+    await notificationsNav.click();
+    await page.getByText('Recent messages', { exact: true }).waitFor();
+    await page.getByText('Can we review the plan today?', { exact: true }).waitFor();
+    if (await page.getByText('Enable alerts', { exact: true }).count()) throw new Error('Notification settings are still visible in Recent messages');
+    if (await page.getByText('Test alert', { exact: true }).count()) throw new Error('Notification test control is still visible in Recent messages');
+    await page.screenshot({ path: '/tmp/devchat-notifications.png', fullPage: true });
+  } else if (mockPeople) {
+    await page.getByRole('button', { name: 'Start new chat' }).click();
+    await page.getByRole('button', { name: 'Change profile photo' }).waitFor();
+    await page.getByRole('button', { name: 'Chat with Arun Kumar' }).waitFor();
+    if (await page.getByText('Message', { exact: true }).count()) throw new Error('Separate Message button is still visible on the People screen');
+    await page.screenshot({ path: '/tmp/devchat-people.png', fullPage: true });
+  } else if (mockChat) {
+    await page.getByRole('button', { name: 'Start new chat' }).click();
+    await page.getByRole('button', { name: 'Chat with Arun Kumar' }).click();
+    if (mockChatOffline) await page.getByText('Last seen', { exact: false }).waitFor();
+    else await page.getByText('Online', { exact: true }).waitFor();
+    await page.getByLabel('Message sent').waitFor();
+    await page.getByLabel('Message delivered').waitFor();
+    await page.getByLabel('Message read').waitFor();
+    if (mockVoice) {
+      const playButton = page.getByRole('button', { name: 'Play voice message' });
+      await playButton.waitFor();
+      await playButton.click();
+      await page.getByRole('button', { name: 'Pause voice message' }).waitFor();
+      await page.waitForTimeout(2400);
+      await page.getByRole('button', { name: 'Play voice message' }).waitFor();
+      await page.getByRole('button', { name: 'Play voice message' }).click();
+      await page.getByRole('button', { name: 'Pause voice message' }).waitFor();
+    }
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: mockChatOffline ? '/tmp/bizchat-message-status-offline.png' : '/tmp/bizchat-message-status-presence.png', fullPage: true });
+  } else if (mockGroup) {
+    const createGroupButton = page.getByRole('button', { name: 'Create group' });
+    await createGroupButton.waitFor();
+    await createGroupButton.click();
+    await page.getByLabel('Group name').fill('Operations');
+    await page.getByLabel('Group description').fill('Daily coordination');
+    await page.getByRole('checkbox', { name: 'Add Super Admin to group' }).click();
+    await page.getByRole('checkbox', { name: 'Add Arun Kumar to group' }).click();
+    await page.getByRole('button', { name: 'Create group with 3 members' }).click();
+    await page.getByText('3 members', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Audio call Operations' }).waitFor();
+    await page.getByRole('button', { name: 'Video call Operations' }).waitFor();
+    await page.screenshot({ path: '/tmp/bizchat-group-chat.png', fullPage: true });
+  } else if (mockAdmin) {
     const usersTitle = page.getByText('Users', { exact: true });
     await usersTitle.waitFor();
     const refreshButton = page.getByRole('button', { name: 'Refresh users' });
     const [titleBox, refreshBox] = await Promise.all([usersTitle.boundingBox(), refreshButton.boundingBox()]);
     if (!titleBox || titleBox.height > 50) throw new Error(`Users title wrapped incorrectly: ${JSON.stringify(titleBox)}`);
     if (!refreshBox || refreshBox.y > 340) throw new Error(`Users header is too tall: ${JSON.stringify(refreshBox)}`);
+    await page.getByRole('button', { name: 'Use dark mode' }).click();
+    await page.getByRole('button', { name: 'Use light mode' }).waitFor();
+    await page.getByRole('button', { name: 'View or edit Divya Manoj' }).waitFor();
+    await page.getByRole('button', { name: 'Assign Divya Manoj as admin' }).click();
+    await page.getByRole('button', { name: 'Remove admin role from Divya Manoj' }).waitFor();
+    await page.getByRole('button', { name: 'Delete user Divya Manoj' }).click();
+    await page.getByRole('button', { name: 'Confirm delete user Divya Manoj' }).waitFor();
+    await page.getByRole('button', { name: 'Cancel user deletion' }).click();
     await page.screenshot({ path: '/tmp/bizchat-mobile-users.png', fullPage: true });
+    await page.getByRole('button', { name: 'People' }).click();
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Upload or change profile photo' }).waitFor();
+    await page.getByRole('button', { name: 'Open user management' }).waitFor();
+    await page.screenshot({ path: '/tmp/bizchat-admin-settings.png', fullPage: true });
+    await page.getByRole('button', { name: 'Open user management' }).click();
+    await page.getByText('Users', { exact: true }).waitFor();
   } else {
     await page.getByLabel('Mobile number').waitFor();
   }
   if (previewCompanyName) {
-    await page.getByText(`${previewCompanyName} Communication`, { exact: true }).waitFor();
+    await page.getByText('Chatto workspace', { exact: true }).waitFor();
   }
-  if (!mockAdmin) {
+  if (!mockAuthenticated) {
     if (await page.getByText('Admin sign in', { exact: true }).count()) throw new Error('Legacy Admin sign in heading is still visible');
     if (await page.getByText('Username', { exact: true }).count()) throw new Error('Username selector is still visible');
     await page.screenshot({ path: '/tmp/bizchat-mobile-login.png', fullPage: true });
   }
 
-  if (password && !mockAdmin) {
+  if (password && !mockAuthenticated) {
     await page.getByLabel('Mobile number').fill(mobileNumber);
     await page.getByRole('textbox', { name: 'Password' }).fill(password);
     await page.getByRole('button', { name: 'Sign in' }).click();
@@ -91,9 +278,19 @@ try {
     await page.screenshot({ path: '/tmp/bizchat-mobile-create-user.png', fullPage: true });
   }
   console.log(JSON.stringify({
-    ...(!mockAdmin && { loginScreen: '/tmp/bizchat-mobile-login.png' }),
+    ...(!mockAuthenticated && { loginScreen: '/tmp/bizchat-mobile-login.png' }),
     ...((password || mockAdmin) && { userListScreen: '/tmp/bizchat-mobile-users.png' }),
+    ...(mockAdmin && { adminSettingsScreen: '/tmp/bizchat-admin-settings.png' }),
     ...(password && !mockAdmin && { createUserScreen: '/tmp/bizchat-mobile-create-user.png' }),
+    ...(mockGroup && { groupChatScreen: '/tmp/bizchat-group-chat.png' }),
+    ...(mockChat && { messageStatusPresenceScreen: mockChatOffline ? '/tmp/bizchat-message-status-offline.png' : '/tmp/bizchat-message-status-presence.png' }),
+    ...(mockPeople && { peopleScreen: '/tmp/devchat-people.png' }),
+    ...(mockWorkspace && { workspaceScreen: '/tmp/devchat-workspace.png' }),
+    ...(mockCalendar && { calendarScreen: '/tmp/devchat-calendar.png' }),
+    ...(mockCalls && { callsScreen: '/tmp/devchat-calls.png' }),
+    ...(mockInbox && { notificationsScreen: '/tmp/devchat-notifications.png' }),
+    ...(mockSettings && { settingsMenuScreen: '/tmp/devchat-settings-menu.png', ringtoneSettingsScreen: '/tmp/devchat-ringtone-settings.png' }),
+    ...(mockIncomingCall && { incomingCallScreen: '/tmp/devchat-incoming-call.png' }),
     browserErrors,
   }));
 } finally {

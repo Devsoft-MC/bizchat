@@ -10,7 +10,7 @@ import { validate } from '../middleware/validate.js';
 
 const createCallSchema = z.object({
   conversationId: z.string().uuid(),
-  participantId: z.string().uuid(),
+  participantId: z.string().uuid().optional(),
   callType: z.enum(['audio', 'video'])
 });
 
@@ -42,17 +42,23 @@ function emitCallUpdate(request, userIds, event, call) {
 
 async function getCallForUser(db, callId, companyId, userId) {
   const result = await db.query(
-    `SELECT c.id, c.company_id, c.conversation_id, c.created_by, c.call_type, c.status,
+    `SELECT c.id, c.company_id, c.conversation_id, c.group_id, c.created_by, c.call_type, c.status,
             c.room_name, c.started_at, c.ended_at, c.end_reason, c.created_at,
             cp.status AS participant_status,
             creator.first_name AS caller_first_name, creator.last_name AS caller_last_name,
+            creator.profile_photo_url AS caller_profile_photo_url,
+            company.name AS company_name, company.slug AS company_slug,
+            COALESCE(g.name, conversation.title) AS group_name,
             ARRAY_AGG(all_cp.user_id) AS participant_ids
      FROM calls c
      JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $3
      JOIN call_participants all_cp ON all_cp.call_id = c.id
      JOIN users creator ON creator.id = c.created_by
+     JOIN companies company ON company.id = c.company_id
+     LEFT JOIN groups g ON g.id = c.group_id
+     LEFT JOIN conversations conversation ON conversation.id = c.conversation_id
      WHERE c.id = $1 AND c.company_id = $2
-     GROUP BY c.id, cp.status, creator.first_name, creator.last_name`,
+     GROUP BY c.id, cp.status, creator.first_name, creator.last_name, creator.profile_photo_url, company.name, company.slug, g.name, conversation.title`,
     [callId, companyId, userId]
   );
   return result.rows[0] ?? null;
@@ -64,16 +70,40 @@ export function createCallsRouter(db) {
 
   router.get('/incoming', asyncHandler(async (request, response) => {
     const result = await db.query(
-      `SELECT c.id, c.conversation_id, c.created_by, c.call_type, c.status, c.created_at,
-              creator.first_name AS caller_first_name, creator.last_name AS caller_last_name
+      `WITH source AS (
+         SELECT mobile_number, email
+         FROM users
+         WHERE id = $1 AND company_id = $2 AND status = 'active'
+       ), linked_users AS (
+         SELECT target.id AS user_id, target.company_id
+         FROM source
+         JOIN users target
+           ON target.status = 'active'
+          AND (
+            (target.id = $1 AND target.company_id = $2)
+            OR
+            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
+            OR (source.email IS NOT NULL AND target.email = source.email)
+          )
+         JOIN companies linked_company ON linked_company.id = target.company_id AND linked_company.status = 'active'
+       )
+       SELECT c.id, c.company_id, company.name AS company_name, company.slug AS company_slug,
+              c.conversation_id, c.group_id, c.created_by, c.call_type, c.status, c.created_at,
+              creator.first_name AS caller_first_name, creator.last_name AS caller_last_name,
+              creator.profile_photo_url AS caller_profile_photo_url,
+              COALESCE(g.name, conversation.title) AS group_name
        FROM calls c
        JOIN call_participants cp ON cp.call_id = c.id
+       JOIN linked_users linked ON linked.user_id = cp.user_id AND linked.company_id = c.company_id
        JOIN users creator ON creator.id = c.created_by
-       WHERE c.company_id = $1 AND cp.user_id = $2
-         AND cp.status = 'invited' AND c.status = 'ringing'
+       JOIN companies company ON company.id = c.company_id
+       LEFT JOIN groups g ON g.id = c.group_id
+       LEFT JOIN conversations conversation ON conversation.id = c.conversation_id
+       WHERE cp.status = 'invited'
+         AND (c.status = 'ringing' OR (c.group_id IS NOT NULL AND c.status = 'ongoing'))
        ORDER BY c.created_at DESC
        LIMIT 1`,
-      [request.auth.companyId, request.auth.sub]
+      [request.auth.sub, request.auth.companyId]
     );
     response.json({ call: result.rows[0] ?? null });
   }));
@@ -83,7 +113,8 @@ export function createCallsRouter(db) {
       `SELECT c.id, c.conversation_id, c.created_by, c.call_type, c.status,
               c.started_at, c.ended_at, c.end_reason, c.created_at,
               cp.status AS participant_status,
-              creator.first_name AS caller_first_name, creator.last_name AS caller_last_name
+              creator.first_name AS caller_first_name, creator.last_name AS caller_last_name,
+              creator.profile_photo_url AS caller_profile_photo_url
        FROM calls c
        JOIN call_participants cp ON cp.call_id = c.id AND cp.user_id = $2
        JOIN users creator ON creator.id = c.created_by
@@ -107,30 +138,47 @@ export function createCallsRouter(db) {
 
     const { call, replacedCallId } = await withTransaction(db, async (client) => {
       const membership = await client.query(
-        `SELECT c.id, target.first_name, target.last_name
+        `SELECT c.id, c.conversation_type, c.group_id,
+                ARRAY_AGG(member.user_id ORDER BY member.user_id) AS participant_ids
          FROM conversations c
          JOIN conversation_members caller_member ON caller_member.conversation_id = c.id
            AND caller_member.user_id = $3 AND caller_member.left_at IS NULL
-         JOIN conversation_members target_member ON target_member.conversation_id = c.id
-           AND target_member.user_id = $4 AND target_member.left_at IS NULL
-         JOIN users target ON target.id = target_member.user_id
-           AND target.company_id = c.company_id AND target.status = 'active'
-         WHERE c.id = $1 AND c.company_id = $2 AND c.conversation_type = 'direct'`,
-        [conversationId, request.auth.companyId, request.auth.sub, participantId]
+         JOIN conversation_members member ON member.conversation_id = c.id AND member.left_at IS NULL
+         JOIN users active_member ON active_member.id = member.user_id
+           AND active_member.company_id = c.company_id AND active_member.status = 'active'
+         WHERE c.id = $1 AND c.company_id = $2 AND c.is_archived = false
+         GROUP BY c.id`,
+        [conversationId, request.auth.companyId, request.auth.sub]
       );
-      if (!membership.rows[0]) throw notFound('Direct conversation not found');
+      const conversation = membership.rows[0];
+      if (!conversation) throw notFound('Conversation not found');
+      const participantIds = conversation.participant_ids;
+      const inviteeIds = participantIds.filter((id) => id !== request.auth.sub);
+      if (!inviteeIds.length) throw new AppError(400, 'invalid_participants', 'Add another member before starting a call');
+      if (conversation.conversation_type === 'direct' && (!participantId || !inviteeIds.includes(participantId))) {
+        throw notFound('Direct conversation not found');
+      }
 
-      const existing = await client.query(
-        `SELECT c.id
-         FROM calls c
-         JOIN call_participants caller_cp ON caller_cp.call_id = c.id AND caller_cp.user_id = $2
-         JOIN call_participants target_cp ON target_cp.call_id = c.id AND target_cp.user_id = $3
-         WHERE c.company_id = $1 AND c.status IN ('ringing', 'ongoing')
-         LIMIT 1
-         FOR UPDATE OF c`,
-        [request.auth.companyId, request.auth.sub, participantId]
-      );
+      const existing = conversation.conversation_type === 'group'
+        ? await client.query(
+          `SELECT id FROM calls
+           WHERE company_id = $1 AND conversation_id = $2 AND status IN ('ringing', 'ongoing')
+           LIMIT 1 FOR UPDATE`,
+          [request.auth.companyId, conversationId]
+        )
+        : await client.query(
+          `SELECT c.id
+           FROM calls c
+           JOIN call_participants caller_cp ON caller_cp.call_id = c.id AND caller_cp.user_id = $2
+           JOIN call_participants target_cp ON target_cp.call_id = c.id AND target_cp.user_id = $3
+           WHERE c.company_id = $1 AND c.status IN ('ringing', 'ongoing')
+           LIMIT 1 FOR UPDATE OF c`,
+          [request.auth.companyId, request.auth.sub, participantId]
+        );
       const replacedCallId = existing.rows[0]?.id ?? null;
+      if (replacedCallId && conversation.conversation_type === 'group') {
+        throw new AppError(409, 'group_call_active', 'A group call is already active in this conversation');
+      }
       if (replacedCallId) {
         await client.query(
           `UPDATE calls
@@ -148,25 +196,33 @@ export function createCallsRouter(db) {
 
       const roomName = `bizchat-${request.auth.companyId}-${randomUUID()}`;
       const created = await client.query(
-        `INSERT INTO calls (company_id, conversation_id, created_by, call_type, status, room_name)
-         VALUES ($1, $2, $3, $4, 'ringing', $5)
+        `INSERT INTO calls (company_id, conversation_id, group_id, created_by, call_type, status, room_name)
+         VALUES ($1, $2, $3, $4, $5, 'ringing', $6)
          RETURNING id, company_id, conversation_id, created_by, call_type, status, room_name, started_at, ended_at, end_reason, created_at`,
-        [request.auth.companyId, conversationId, request.auth.sub, callType, roomName]
+        [request.auth.companyId, conversationId, conversation.group_id, request.auth.sub, callType, roomName]
       );
       const nextCall = created.rows[0];
       await client.query(
         `INSERT INTO call_participants (call_id, user_id, status, joined_at, is_camera_on)
-         VALUES ($1, $2, 'accepted', now(), $4), ($1, $3, 'invited', NULL, false)`,
-        [nextCall.id, request.auth.sub, participantId, callType === 'video']
+         SELECT $1, member_id,
+                CASE WHEN member_id = $2 THEN 'accepted' ELSE 'invited' END,
+                CASE WHEN member_id = $2 THEN now() ELSE NULL END,
+                CASE WHEN member_id = $2 THEN $4 ELSE false END
+         FROM unnest($3::uuid[]) AS member_id`,
+        [nextCall.id, request.auth.sub, participantIds, callType === 'video']
       );
       await client.query(
         `INSERT INTO call_events (call_id, user_id, event_type, metadata)
-         VALUES ($1, $2, 'created', jsonb_build_object('call_type', $3::text)),
-                ($1, $4, 'ringing', '{}'::jsonb)`,
-        [nextCall.id, request.auth.sub, callType, participantId]
+         VALUES ($1, $2, 'created', jsonb_build_object('call_type', $3::text))`,
+        [nextCall.id, request.auth.sub, callType]
+      );
+      await client.query(
+        `INSERT INTO call_events (call_id, user_id, event_type)
+         SELECT $1, invitee_id, 'ringing' FROM unnest($2::uuid[]) AS invitee_id`,
+        [nextCall.id, inviteeIds]
       );
       return {
-        call: { ...nextCall, participant_ids: [request.auth.sub, participantId] },
+        call: { ...nextCall, participant_ids: participantIds },
         replacedCallId,
       };
     });
@@ -175,21 +231,29 @@ export function createCallsRouter(db) {
       emitCallUpdate(request, call.participant_ids, 'call:updated', { id: replacedCallId, status: 'ended', end_reason: 'replaced' });
     }
     emitCallUpdate(request, call.participant_ids, 'call:incoming', call);
+    const inviteeIds = call.participant_ids.filter((id) => id !== request.auth.sub);
     db.query(
-      `SELECT u.first_name, u.last_name,
+      `SELECT caller.first_name, caller.last_name, company.name AS company_name,
               COALESCE(ARRAY_AGG(d.push_token) FILTER (WHERE d.push_token IS NOT NULL AND d.status = 'active'), '{}') AS push_tokens
-       FROM users u
-       LEFT JOIN user_devices d ON d.user_id = $2 AND d.company_id = $1
-       WHERE u.id = $3 AND u.company_id = $1
-       GROUP BY u.id`,
-      [request.auth.companyId, participantId, request.auth.sub]
+       FROM users caller
+       JOIN companies company ON company.id = $1
+       LEFT JOIN user_devices d ON d.user_id = ANY($2::uuid[]) AND d.company_id = $1
+       WHERE caller.id = $3 AND caller.company_id = $1
+       GROUP BY caller.id, company.id`,
+      [request.auth.companyId, inviteeIds, request.auth.sub]
     ).then(({ rows }) => {
       const caller = rows[0];
       if (!caller) return;
       const callerName = [caller.first_name, caller.last_name].filter(Boolean).join(' ');
       return sendPushNotifications(caller.push_tokens || [], {
-        title: `Incoming ${callType} call`, body: `${callerName} is calling`
-      }, { type: 'incoming_call', callId: call.id, callType });
+        title: caller.company_name || `Incoming ${callType} call`, body: `Incoming ${callType} call from ${callerName || 'a colleague'}`
+      }, {
+        type: 'incoming_call',
+        companyId: request.auth.companyId,
+        companyName: caller.company_name || '',
+        callId: call.id,
+        callType
+      });
     }).catch((error) => console.error('Call push notification failed', error));
 
     response.status(201).json({ call });
@@ -202,32 +266,51 @@ export function createCallsRouter(db) {
     const callStatus = action === 'accept' ? 'ongoing' : action === 'busy' ? 'cancelled' : 'declined';
 
     const updated = await db.query(
-      `WITH participant AS (
+      `WITH source AS (
+         SELECT mobile_number, email
+         FROM users
+         WHERE id = $2 AND company_id = $3 AND status = 'active'
+       ), linked_users AS (
+         SELECT target.id AS user_id, target.company_id
+         FROM source
+         JOIN users target
+           ON target.status = 'active'
+          AND (
+            (target.id = $2 AND target.company_id = $3)
+            OR
+            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
+            OR (source.email IS NOT NULL AND target.email = source.email)
+          )
+         JOIN companies linked_company ON linked_company.id = target.company_id AND linked_company.status = 'active'
+       ), participant AS (
          UPDATE call_participants cp
          SET status = $4, joined_at = CASE WHEN $4 = 'accepted' THEN now() ELSE joined_at END
-         FROM calls c
-         WHERE cp.call_id = c.id AND c.id = $1 AND c.company_id = $2
-           AND cp.user_id = $3 AND cp.status = 'invited' AND c.status = 'ringing'
-         RETURNING cp.call_id
+         FROM calls c, linked_users linked
+         WHERE cp.call_id = c.id AND c.id = $1
+           AND linked.user_id = cp.user_id AND linked.company_id = c.company_id
+           AND cp.status = 'invited'
+           AND (c.status = 'ringing' OR (c.group_id IS NOT NULL AND c.status = 'ongoing'))
+         RETURNING cp.call_id, cp.user_id, c.company_id
        )
        UPDATE calls c
-       SET status = $5,
+       SET status = CASE WHEN c.group_id IS NOT NULL AND $5 <> 'ongoing' THEN c.status ELSE $5 END,
            started_at = CASE WHEN $5 = 'ongoing' THEN COALESCE(started_at, now()) ELSE started_at END,
-           ended_at = CASE WHEN $5 <> 'ongoing' THEN now() ELSE ended_at END,
-           end_reason = CASE WHEN $5 = 'declined' THEN 'declined' WHEN $4 = 'busy' THEN 'busy' ELSE end_reason END,
+           ended_at = CASE WHEN c.group_id IS NULL AND $5 <> 'ongoing' THEN now() ELSE ended_at END,
+           end_reason = CASE WHEN c.group_id IS NOT NULL THEN end_reason WHEN $5 = 'declined' THEN 'declined' WHEN $4 = 'busy' THEN 'busy' ELSE end_reason END,
            updated_at = now()
        FROM participant p
        WHERE c.id = p.call_id
-       RETURNING c.id`,
-      [callId, request.auth.companyId, request.auth.sub, participantStatus, callStatus]
+       RETURNING c.id, p.company_id, p.user_id`,
+      [callId, request.auth.sub, request.auth.companyId, participantStatus, callStatus]
     );
     if (!updated.rows[0]) throw notFound('Ringing call not found');
+    const respondent = updated.rows[0];
 
     await db.query(
       `INSERT INTO call_events (call_id, user_id, event_type) VALUES ($1, $2, $3)`,
-      [callId, request.auth.sub, action === 'accept' ? 'accepted' : action === 'busy' ? 'busy' : 'declined']
+      [callId, respondent.user_id, action === 'accept' ? 'accepted' : action === 'busy' ? 'busy' : 'declined']
     );
-    const call = await getCallForUser(db, callId, request.auth.companyId, request.auth.sub);
+    const call = await getCallForUser(db, callId, respondent.company_id, respondent.user_id);
     emitCallUpdate(request, call.participant_ids, 'call:updated', call);
     response.json({ call });
   }));
@@ -248,6 +331,25 @@ export function createCallsRouter(db) {
   }));
 
   router.post('/:callId/end', validate(callIdSchema, 'params'), validate(endSchema), asyncHandler(async (request, response) => {
+    const activeCall = await getCallForUser(db, request.params.callId, request.auth.companyId, request.auth.sub);
+    if (!activeCall || !['ringing', 'ongoing'].includes(activeCall.status)) throw notFound('Active call not found');
+    if (activeCall.group_id && activeCall.created_by !== request.auth.sub) {
+      await db.query(
+        `UPDATE call_participants
+         SET status = 'left', left_at = now()
+         WHERE call_id = $1 AND user_id = $2 AND status IN ('accepted', 'joined')`,
+        [request.params.callId, request.auth.sub]
+      );
+      await db.query(
+        `INSERT INTO call_events (call_id, user_id, event_type, metadata)
+         VALUES ($1, $2, 'left', jsonb_build_object('reason', $3::text))`,
+        [request.params.callId, request.auth.sub, request.body.reason]
+      );
+      const call = await getCallForUser(db, request.params.callId, request.auth.companyId, request.auth.sub);
+      emitCallUpdate(request, call.participant_ids, 'call:updated', call);
+      response.json({ call });
+      return;
+    }
     const result = await db.query(
       `UPDATE calls c
        SET status = CASE WHEN c.status = 'ringing' THEN 'cancelled' ELSE 'ended' END,

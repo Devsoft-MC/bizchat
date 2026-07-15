@@ -1,6 +1,20 @@
 import { useEffect, useRef } from 'react';
 import { setIsAudioActiveAsync, useAudioPlayer } from 'expo-audio';
 
+export type RingtoneId = 'classic' | 'soft' | 'silent';
+
+export const RINGTONE_OPTIONS: Array<{ id: RingtoneId; name: string; description: string }> = [
+  { id: 'classic', name: 'Classic Ring', description: 'Clear and easy to hear' },
+  { id: 'soft', name: 'Soft Pulse', description: 'A gentler repeating tone' },
+  { id: 'silent', name: 'Silent', description: 'Show incoming calls without an in-app ringtone' },
+];
+
+function ringtoneSource(ringtone: Exclude<RingtoneId, 'silent'>) {
+  return ringtone === 'soft'
+    ? require('../assets/sounds/outgoing-ringback.wav')
+    : require('../assets/sounds/incoming-ring.wav');
+}
+
 export async function stopCallToneAudio({ deactivate = true }: { deactivate?: boolean } = {}) {
   if (deactivate) await setIsAudioActiveAsync(false);
 }
@@ -47,8 +61,14 @@ function LoopingCallTone({ source, volume, deactivateOnUnmount = true, playing =
   return null;
 }
 
-export function IncomingRingtone({ preserveAudioSession = false }: { preserveAudioSession?: boolean }) {
-  return <LoopingCallTone source={require('../assets/sounds/incoming-ring.wav')} volume={0.85} deactivateOnUnmount={!preserveAudioSession} playing={!preserveAudioSession} />;
+export function IncomingRingtone({ preserveAudioSession = false, ringtone = 'classic' }: { preserveAudioSession?: boolean; ringtone?: RingtoneId }) {
+  if (ringtone === 'silent') return null;
+  return <LoopingCallTone source={ringtoneSource(ringtone)} volume={ringtone === 'soft' ? 0.65 : 0.85} deactivateOnUnmount={!preserveAudioSession} playing={!preserveAudioSession} />;
+}
+
+export function RingtonePreview({ ringtone }: { ringtone: RingtoneId }) {
+  if (ringtone === 'silent') return null;
+  return <LoopingCallTone source={ringtoneSource(ringtone)} volume={ringtone === 'soft' ? 0.65 : 0.85} />;
 }
 
 export function OutgoingRingback() {

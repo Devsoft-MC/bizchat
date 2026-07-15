@@ -215,6 +215,27 @@ CREATE TABLE call_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE meetings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  organizer_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  starts_at TIMESTAMPTZ NOT NULL,
+  duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 5 AND 480),
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'cancelled', 'completed')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE meeting_participants (
+  meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'invited' CHECK (status IN ('invited', 'accepted', 'declined')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (meeting_id, user_id)
+);
+
 CREATE TABLE user_devices (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id UUID NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -428,6 +449,8 @@ CREATE INDEX idx_announcements_company_department_status ON announcements(compan
 CREATE INDEX idx_calls_company_status_started ON calls(company_id, status, started_at);
 CREATE INDEX idx_call_participants_call_user ON call_participants(call_id, user_id);
 CREATE INDEX idx_call_events_call_created ON call_events(call_id, created_at);
+CREATE INDEX idx_meetings_company_starts ON meetings(company_id, starts_at);
+CREATE INDEX idx_meeting_participants_user_meeting ON meeting_participants(user_id, meeting_id);
 CREATE INDEX idx_devices_company_department_type_status ON devices(company_id, department_id, device_type, status);
 CREATE INDEX idx_device_permissions_device_user ON device_permissions(device_id, user_id);
 CREATE INDEX idx_device_action_logs_company_device_created ON device_action_logs(company_id, device_id, created_at);

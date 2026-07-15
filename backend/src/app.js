@@ -11,6 +11,7 @@ import { createConversationsRouter } from './routes/conversations.js';
 import { createDepartmentsRouter } from './routes/departments.js';
 import { createDevicesRouter } from './routes/devices.js';
 import { createHealthRouter } from './routes/health.js';
+import { createMeetingsRouter } from './routes/meetings.js';
 import { createSetupRouter } from './routes/setup.js';
 import { createUsersRouter } from './routes/users.js';
 
@@ -26,6 +27,7 @@ export function createApp(db = pool) {
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api/health', createHealthRouter(db));
+  app.use('/api/meetings', createMeetingsRouter(db));
   app.use('/api/setup', createSetupRouter(db));
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/calls', createCallsRouter(db));

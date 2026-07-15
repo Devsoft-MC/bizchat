@@ -50,18 +50,30 @@ the `companies` table is empty. After setup, authenticate with
 - `POST /api/conversations/direct` - create or reuse a direct conversation with an active colleague
 - `GET /api/conversations` - recipient-scoped conversation inbox with latest-message preview and unread count
 - `GET /api/conversations/:id/messages` - list messages for an authenticated conversation member
+- `POST /api/conversations/:id/delivered` - acknowledge that the signed-in recipient device received the conversation's pending messages
 - `POST /api/conversations/:id/read` - mark the signed-in recipient's unread messages as read
 - `POST /api/conversations/:id/messages` - send a text message as an authenticated conversation member
 - `POST /api/conversations/:id/attachments` - upload one private image, voice message, or document up to 10 MB
+- `POST /api/users/me/photo` - replace the signed-in user's own JPG, PNG, or WebP profile photo up to 3 MB
+- `GET /api/users/:id/photo/:fileName` - read an active colleague's profile photo within the authenticated company
 - `GET /api/conversations/:id/attachments/:attachmentId` - authenticated recipient download
-- `POST /api/devices/push-token` - register or refresh the signed-in Android device's FCM token
+- `GET /api/devices/web-push-config` - return the authenticated web client's public VAPID configuration
+- `POST /api/devices/push-token` - register or refresh a native FCM token or encrypted web-push subscription
 - `DELETE /api/devices/push-token` - revoke the signed-in user's current device token on logout
+- `GET /api/meetings` - list meetings where the signed-in user is the organizer or a participant
+- `POST /api/meetings` - schedule a company-scoped meeting and notify selected participants
+- `DELETE /api/meetings/:meetingId` - remove a meeting created by the signed-in organizer
 
 Direct chats are private to exactly two active conversation members. Administrative roles do not grant access to conversations unless that administrator is one of those two recipients.
 Attachment files are stored under `backend/uploads/chat` (or `CHAT_UPLOAD_DIR`) and are never served as a public static directory.
+Profile photos are stored under `backend/uploads/profile-photos` (or `PROFILE_PHOTO_DIR`) and are served only through authenticated, company-scoped routes.
 Audio attachments are stored through the same recipient-only route and recorded as `audio` messages. Existing databases must apply `database/migrations/002_voice_messages.sql` before deploying voice-message uploads.
 
 Android background push requires `FCM_SERVICE_ACCOUNT_BASE64` in the private backend environment. Never commit the Firebase Admin service-account JSON. Invalid FCM tokens are automatically marked revoked after a failed delivery.
+
+iPhone Home Screen and desktop background notifications use standard Web Push. Generate one VAPID key pair with `npx web-push generate-vapid-keys`, then set `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, and `WEB_PUSH_SUBJECT` in the private backend environment. The public key is exposed only to authenticated clients; the private key must never be committed. Expired web subscriptions are automatically revoked after a 404/410 response.
+
+Meeting scheduling requires `database/migrations/006_meetings.sql`. Meeting invitations reuse registered FCM device tokens and are also emitted through Socket.IO for active web/mobile sessions.
 
 ## Audio and Video Calls
 

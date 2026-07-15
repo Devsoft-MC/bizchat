@@ -1,11 +1,49 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { normalizeMobileNumber } from '../lib/phone-number.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+
+const MAX_PROFILE_PHOTO_BYTES = 3 * 1024 * 1024;
+const profilePhotoDirectory = process.env.PROFILE_PHOTO_DIR || path.resolve(process.cwd(), 'uploads/profile-photos');
+const profilePhotoMimeTypes = new Map([
+  ['image/jpeg', '.jpg'],
+  ['image/png', '.png'],
+  ['image/webp', '.webp']
+]);
+
+async function parseProfilePhoto(request) {
+  const contentType = request.headers['content-type'] || '';
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+  if (!boundaryMatch) throw new AppError(400, 'invalid_upload', 'Choose a profile photo to upload');
+  const boundary = boundaryMatch[1] || boundaryMatch[2];
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of request) {
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_PROFILE_PHOTO_BYTES + 64 * 1024) throw new AppError(413, 'file_too_large', 'Profile photos must be 3 MB or smaller');
+    chunks.push(chunk);
+  }
+  const body = Buffer.concat(chunks);
+  const headerEnd = body.indexOf(Buffer.from('\r\n\r\n'));
+  if (headerEnd < 0) throw new AppError(400, 'invalid_upload', 'The profile photo could not be read');
+  const headers = body.subarray(0, headerEnd).toString('utf8');
+  const mimeType = (headers.match(/content-type:\s*([^\r\n]+)/i)?.[1] || '').trim().toLowerCase();
+  const extension = profilePhotoMimeTypes.get(mimeType);
+  const fileStart = headerEnd + 4;
+  const fileEnd = body.indexOf(Buffer.from(`\r\n--${boundary}`), fileStart);
+  if (!extension || fileEnd < fileStart) throw new AppError(400, 'unsupported_file_type', 'Choose a JPG, PNG, or WebP image');
+  const data = body.subarray(fileStart, fileEnd);
+  if (!data.length) throw new AppError(400, 'empty_file', 'The selected profile photo is empty');
+  if (data.length > MAX_PROFILE_PHOTO_BYTES) throw new AppError(413, 'file_too_large', 'Profile photos must be 3 MB or smaller');
+  return { data, extension, mimeType };
+}
 
 const userFieldsSchema = z.object({
   firstName: z.string().trim().min(1).max(100),
@@ -60,9 +98,55 @@ export function createUsersRouter(db) {
   const router = Router();
   router.use(authenticate);
 
+  router.post('/me/photo', asyncHandler(async (request, response) => {
+    const currentResult = await db.query(
+      'SELECT id, profile_photo_url FROM users WHERE id = $1 AND company_id = $2 AND status = $3',
+      [request.auth.sub, request.auth.companyId, 'active']
+    );
+    const currentUser = currentResult.rows[0];
+    if (!currentUser) throw notFound('User not found');
+    const upload = await parseProfilePhoto(request);
+    await mkdir(profilePhotoDirectory, { recursive: true });
+    const storedName = `${request.auth.companyId}-${request.auth.sub}-${randomUUID()}${upload.extension}`;
+    const storedPath = path.join(profilePhotoDirectory, storedName);
+    const profilePhotoUrl = `/users/${request.auth.sub}/photo/${storedName}`;
+    await writeFile(storedPath, upload.data, { flag: 'wx' });
+    try {
+      const result = await db.query(
+        `UPDATE users SET profile_photo_url = $1, updated_at = now()
+         WHERE id = $2 AND company_id = $3
+         RETURNING id, profile_photo_url, updated_at`,
+        [profilePhotoUrl, request.auth.sub, request.auth.companyId]
+      );
+      if (currentUser.profile_photo_url) {
+        await unlink(path.join(profilePhotoDirectory, path.basename(currentUser.profile_photo_url))).catch(() => {});
+      }
+      response.json({ user: result.rows[0] });
+    } catch (error) {
+      await unlink(storedPath).catch(() => {});
+      throw error;
+    }
+  }));
+
+  router.get('/:id/photo/:fileName', validate(z.object({ id: z.string().uuid(), fileName: z.string().min(1).max(255) }), 'params'), asyncHandler(async (request, response) => {
+    const expectedUrl = `/users/${request.params.id}/photo/${path.basename(request.params.fileName)}`;
+    const result = await db.query(
+      'SELECT profile_photo_url FROM users WHERE id = $1 AND company_id = $2 AND status = $3',
+      [request.params.id, request.auth.companyId, 'active']
+    );
+    if (!result.rows[0] || result.rows[0].profile_photo_url !== expectedUrl) throw notFound('Profile photo not found');
+    const extension = path.extname(request.params.fileName).toLowerCase();
+    const mimeType = extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : 'image/jpeg';
+    const data = await readFile(path.join(profilePhotoDirectory, path.basename(request.params.fileName))).catch(() => null);
+    if (!data) throw notFound('Profile photo not found');
+    response.set({ 'Content-Type': mimeType, 'Cache-Control': 'private, max-age=86400', 'Content-Length': String(data.length) });
+    response.send(data);
+  }));
+
   router.get('/directory', asyncHandler(async (request, response) => {
     const result = await db.query(
       `SELECT u.id, u.first_name, u.last_name, u.job_title, u.profile_photo_url,
+              u.is_online, COALESCE(u.last_seen_at, u.last_login_at) AS last_seen_at,
               COALESCE(array_agg(d.name ORDER BY d.name)
                 FILTER (WHERE d.id IS NOT NULL), '{}') AS department_names
        FROM users u
@@ -88,7 +172,7 @@ export function createUsersRouter(db) {
        FROM users u
        LEFT JOIN user_departments ud ON ud.user_id = u.id
        LEFT JOIN departments d ON d.id = ud.department_id
-       WHERE u.company_id = $1
+       WHERE u.company_id = $1 AND u.status <> 'inactive'
        GROUP BY u.id
        ORDER BY u.first_name, u.last_name`,
       [request.auth.companyId]
@@ -109,7 +193,7 @@ export function createUsersRouter(db) {
            country_code, timezone, email, password_hash, role, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id, company_id, first_name, last_name, employee_code, job_title,
-                   mobile_number, username, country_code, timezone, email, role, status, created_at`,
+                   mobile_number, username, country_code, timezone, email, role, profile_photo_url, status, created_at`,
         [request.auth.companyId, input.firstName, input.lastName ?? null,
           input.employeeCode ?? null, input.jobTitle ?? null, mobileNumber,
           input.username ?? null, input.countryCode ?? null, input.timezone ?? null, input.email ?? null,
@@ -167,7 +251,7 @@ export function createUsersRouter(db) {
            updated_at = now()
          WHERE id = $16 AND company_id = $17
          RETURNING id, company_id, first_name, last_name, employee_code, job_title,
-                   mobile_number, country_code, timezone, email, role, status, updated_at`,
+                   mobile_number, country_code, timezone, email, role, profile_photo_url, status, updated_at`,
         [input.firstName, Object.hasOwn(input, 'lastName'), input.lastName || null,
           Object.hasOwn(input, 'employeeCode'), input.employeeCode || null,
           Object.hasOwn(input, 'jobTitle'), input.jobTitle || null,
@@ -218,6 +302,34 @@ export function createUsersRouter(db) {
     );
     if (!result.rows[0]) throw notFound('User not found');
     response.json({ user: result.rows[0] });
+  }));
+
+  router.delete('/:id', authorize('super_admin', 'company_admin'), validate(z.object({ id: z.string().uuid() }), 'params'), asyncHandler(async (request, response) => {
+    if (request.params.id === request.auth.sub) {
+      throw new AppError(400, 'self_delete', 'You cannot delete your own account');
+    }
+    const targetResult = await db.query(
+      'SELECT id, role FROM users WHERE id = $1 AND company_id = $2 AND status <> $3',
+      [request.params.id, request.auth.companyId, 'inactive']
+    );
+    const target = targetResult.rows[0];
+    if (!target) throw notFound('User not found');
+    if (target.role === 'super_admin') {
+      throw new AppError(403, 'protected_super_admin', 'The super administrator account cannot be deleted');
+    }
+    await db.query(
+      `UPDATE users SET status = 'inactive', is_online = false, deactivated_at = now(),
+         deactivated_by = $1, updated_at = now()
+       WHERE id = $2 AND company_id = $3`,
+      [request.auth.sub, request.params.id, request.auth.companyId]
+    );
+    await db.query('DELETE FROM user_departments WHERE user_id = $1', [request.params.id]);
+    await db.query(
+      `UPDATE user_devices SET status = 'revoked', updated_at = now()
+       WHERE user_id = $1 AND company_id = $2`,
+      [request.params.id, request.auth.companyId]
+    );
+    response.json({ deleted: true, userId: request.params.id });
   }));
 
   return router;

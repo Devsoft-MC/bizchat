@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "DevChat",
+    "name": "Chatto",
     "slug": "bizchat-mobile",
-    "version": "1.2.2",
+    "version": "1.6.6",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,8 +12,8 @@
       "bundleIdentifier": "com.devsoftmc.bizchat",
       "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
-        "NSCameraUsageDescription": "Allow DevChat to use the camera for video calls.",
-        "NSMicrophoneUsageDescription": "Allow DevChat to use the microphone for calls and voice messages.",
+        "NSCameraUsageDescription": "Allow Chatto to use the camera for video calls.",
+        "NSMicrophoneUsageDescription": "Allow Chatto to use the microphone for calls and voice messages.",
         "UIBackgroundModes": [
           "remote-notification"
         ]
@@ -21,19 +21,19 @@
     },
     "android": {
       "package": "com.devsoftmc.bizchat",
-      "versionCode": 10,
+      "versionCode": 31,
       "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "pan",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.BLUETOOTH_CONNECT"
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.USE_FULL_SCREEN_INTENT"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0A84FF",
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false
@@ -43,7 +43,19 @@
     },
     "plugins": [
       "expo-secure-store",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/sounds/incoming_ring.wav"
+          ],
+          "icon": "./assets/android-notification-icon.png",
+          "color": "#0A84FF",
+          "mode": "production",
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      "./plugins/withIncomingCallFullscreen",
       "@react-native-firebase/app",
       "@react-native-firebase/messaging",
       "@livekit/react-native-expo-plugin",
@@ -63,7 +75,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow DevChat to record voice messages.",
+          "microphonePermission": "Allow Chatto to record voice messages.",
           "recordAudioAndroid": true,
           "enableBackgroundRecording": false,
           "enableBackgroundPlayback": false

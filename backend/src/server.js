@@ -1,19 +1,20 @@
 import { createServer } from 'node:http';
 import { createApp } from './app.js';
-import { closeDatabase } from './config/database.js';
+import { closeDatabase, pool } from './config/database.js';
 import { env } from './config/env.js';
-import { pushNotificationsConfigured } from './lib/push-notifications.js';
+import { firebasePushConfigured, webPushConfigured } from './lib/push-notifications.js';
 import { liveKitConfigured } from './lib/livekit.js';
 import { createRealtimeServer } from './lib/realtime.js';
 
 const app = createApp();
 const server = createServer(app);
-const io = createRealtimeServer(server);
+const io = createRealtimeServer(server, pool);
 app.set('io', io);
 
 server.listen(env.PORT, env.HOST, () => {
   console.log(`DevChat API listening on http://${env.HOST}:${env.PORT}`);
-  console.log(`FCM push notifications: ${pushNotificationsConfigured() ? 'configured' : 'disabled (service account missing)'}`);
+  console.log(`FCM push notifications: ${firebasePushConfigured() ? 'configured' : 'disabled (service account missing)'}`);
+  console.log(`Web push notifications: ${webPushConfigured() ? 'configured' : 'disabled (VAPID keys missing)'}`);
   console.log(`LiveKit calling: ${liveKitConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
 });
 
