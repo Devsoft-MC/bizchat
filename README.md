@@ -129,7 +129,10 @@ Facility and smart office controls should be added only after the core communica
 - Backend local env file: [backend/.env.example](backend/.env.example)
 
 ## Production Database
-- Host: Hostinger VPS
+- Host: Contabo VPS
+- Web app: `https://chatto.nexovantsolutions.com` (Vercel), which forwards `/api` to the VPS
+- API, live updates, and calls: `https://chatto.api.nexovantsolutions.com`
+- The VPS data is final. Local databases hold dummy development data and must never be copied to the VPS
 - PostgreSQL database: `bizchatdb`
 - Application role: `bizchat_app`
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
@@ -168,16 +171,16 @@ Facility and smart office controls should be added only after the core communica
 - International-format mobile numbers and per-user work-location country/timezone fields are implemented
 - iCON Systems onboarding is prepared with slug `icon`, country India, default timezone `Asia/Kolkata`, and Management department
 - The existing local database still needs `database/migrations/001_user_location.sql` applied before creating iCON Systems because PostgreSQL access was unavailable in the managed session
-- Hostinger VPS production database `bizchatdb` is created and owned by `bizchat_app`
+- Contabo VPS production database `bizchatdb` is created and owned by `bizchat_app`
 - Production schema verification passed: 24 tables, 0 missing tables, 25 custom indexes, `audit_logs` present, `pgcrypto` present, and 0 invalid constraints
 - Backend/schema field alignment, backend JavaScript syntax, international-number unit handling, and mobile TypeScript compilation were rechecked successfully against the production schema
 - iCON Systems is created in production with slug `icon`, Manoj Chendran as active Company Admin, Management department membership, and a repaired `companies.created_by` audit link
-- DevChat backend is deployed on the Hostinger VPS under the legacy PM2 identifier `bizchat-api`, bound privately to `127.0.0.1:5001`
-- Nginx exposes the API at `https://api.sahiproducts.com/bizchat/api` without changing Sri Vallavan's existing `/api/` route
-- HTTPS is enabled with a dedicated Let's Encrypt certificate for `api.sahiproducts.com`
+- DevChat backend is deployed on the Contabo VPS as the systemd service `bizchat-backend`, with settings in `/etc/bizchat/backend.env`, bound privately to `127.0.0.1:5001`
+- Nginx exposes the API at `https://chatto.api.nexovantsolutions.com/bizchat/api`
+- HTTPS is enabled with a dedicated Let's Encrypt certificate for `chatto.api.nexovantsolutions.com`
 - Production health and database-readiness checks pass over public HTTPS
 - PostgreSQL now listens only on VPS localhost and the exposed database password was rotated into the private backend environment
-- Mobile local and release API configuration targets `https://bizchat-wine.vercel.app/api`, which proxies to the VPS API and avoids Wi-Fi restrictions on the direct `api.sahiproducts.com` host for login/basic requests
+- Mobile local and release API configuration targets `https://chatto.nexovantsolutions.com/api`, which proxies to the VPS API and avoids Wi-Fi restrictions on the direct `chatto.api.nexovantsolutions.com` host for login/basic requests
 - Mobile now opens on a tenant-scoped User List after login instead of remaining on Create User
 - User List shows iCON Systems branding, role, mobile, department, and active/suspended status for each account
 - Mobile admins can navigate to Add User, return automatically to Users after creation, refresh the list, and activate/suspend other users without suspending themselves
@@ -202,7 +205,7 @@ Facility and smart office controls should be added only after the core communica
 - Multi-company active-workspace behavior is implemented locally: one user can actively work in one company at a time, company accounts linked by signing in to each of them receive company-labeled message and call pushes, and opening a notification or answering a call from another company asks for that company's password before switching
 - The production `/api/users/directory` endpoint returns only active colleagues from the signed-in user's company, excludes the requester, and does not expose admin-only contact/status controls
 - Production verification as Mrudul's real `user` role returned HTTP 200 with both active Manoj colleagues; the admin visual regression also passed without browser errors
-- Expo web production is deployed on Vercel at `https://bizchat-wine.vercel.app` and visually verified with the production API configuration
+- Expo web production is deployed on Vercel at `https://chatto.nexovantsolutions.com` and visually verified with the production API configuration
 - Vercel web and native mobile API requests use the `/api` proxy path, which securely proxies to the VPS API to avoid client-side DNS and cross-origin connectivity problems
 - Sign-in asks for the company code so administrators and users from newly opened companies can access the correct tenant
 - Express trusts the single production Nginx proxy so login rate limiting reads forwarded visitor addresses correctly
@@ -323,7 +326,7 @@ Use the local preview for acceptance before updating production. Back up the VPS
   - **Slate & Coral:** charcoal `#1C1C2E`, coral `#FF6B6B`, warm white text
   - **Gunmetal & Gold:** dark gunmetal `#1A1A2E`, gold `#FFD700`, light grey text
 - Semantic message indicators remain independent of the chosen theme: one yellow tick for sent, two yellow ticks for delivered, and two green ticks for read
-- The five-screen theme system is deployed to the iPhone-accessible web app at `https://bizchat-wine.vercel.app`; production returned HTTP 200 and the phone-sized live visual check passed with no browser errors
+- The five-screen theme system is deployed to the iPhone-accessible web app at `https://chatto.nexovantsolutions.com`; production returned HTTP 200 and the phone-sized live visual check passed with no browser errors
 - The simplified tap-anywhere People card layout is deployed to the same Vercel production link and included in the latest APK
 - Self-service profile-photo upload is deployed end to end: Vercel frontend plus a narrow production VPS route that enforces authentication, active-user ownership, and company-scoped photo reads
 - Android release `DevChat-1.5.1-profile-photo.apk` was built with package `com.devsoftmc.bizchat`, version code `16`, production API/realtime endpoints, tap-anywhere People cards, self-service profile-photo upload, and the existing compatible sideload signing key
@@ -352,15 +355,15 @@ Completed and deployed on 7 July 2026:
 - The user-facing app name is now Nexochat across the mobile/web UI, native Android app label, permission prompts, browser notifications, and notification-channel text while legacy package, database, API, and deployment identifiers remain unchanged for compatibility
 - Group video calls now avoid a horizontal-only participant strip: one or two remote video participants stack vertically, while larger calls use the existing grid layout on Android and web
 - The host/caller ringing state now uses the same full-screen visual treatment as the receiver ringing screen, with a single Cancel action while waiting for participants to answer
-- Vercel production deployment `dpl_FTJcYJzRLRrSL2AT3e9362b94Jfv` is live at `https://bizchat-wine.vercel.app`; the web root serves title `Chatto`, and `/api/health` through the Vercel alias returned `status: ok`
+- Vercel production deployment `dpl_FTJcYJzRLRrSL2AT3e9362b94Jfv` is live at `https://chatto.nexovantsolutions.com`; the web root serves title `Chatto`, and `/api/health` through the Vercel alias returned `status: ok`
 - Android release `Chatto-1.5.8-group-video-ringing.apk` uses package `com.devsoftmc.bizchat`, version code `23`, version name `1.5.8`, app label `Chatto`, production API/realtime endpoints, v2 signing, and no embedded `localhost:5001` or `10.0.2.2:5001` API endpoint
-- Vercel production deployment `dpl_ELXRVrFquroXEfpCdbt9ibety546` is live at `https://bizchat-wine.vercel.app`; Android release `Chatto-1.5.9-wifi-api-unread.apk` uses version code `24`, version name `1.5.9`, the Vercel API proxy for login/basic API, and the production realtime endpoint
+- Vercel production deployment `dpl_ELXRVrFquroXEfpCdbt9ibety546` is live at `https://chatto.nexovantsolutions.com`; Android release `Chatto-1.5.9-wifi-api-unread.apk` uses version code `24`, version name `1.5.9`, the Vercel API proxy for login/basic API, and the production realtime endpoint
 
 Completed and deployed on 5 July 2026:
 
 - Online presence now stays connected for the full authenticated app session instead of only while People or Direct Chat is mounted; legacy null Last Seen values fall back to the user's last login, and backend restart cleanup records a final Last Seen timestamp
 - Protected voice messages on web/iPhone now load through an authenticated blob URL, reactivate the audio subsystem before playback, and explicitly rewind after completion; an automated first-play/second-play regression passed without browser errors
-- The presence/Last Seen backend update is live under PM2 with backup `/opt/bizchat/backups/presence-audio-1.5.4-20260705-161631`, and the matching iPhone web release is live at `https://bizchat-wine.vercel.app`
+- The presence/Last Seen backend update is live under PM2 with backup `/opt/bizchat/backups/presence-audio-1.5.4-20260705-161631`, and the matching iPhone web release is live at `https://chatto.nexovantsolutions.com`
 - Android release `DevChat-1.5.4-presence-audio-replay.apk` uses version code `19`, includes the production API and realtime endpoints, and passed TypeScript, Gradle, APK metadata, v2 signature, embedded-endpoint, and localhost-exclusion checks
 - Android locked-screen incoming calls now use a native high-priority FCM data handler that creates a call-category full-screen notification, wakes the display, and opens the existing authenticated Answer/Decline screen over the keyguard
 - The full-screen call implementation is preserved through Expo prebuild by `mobile/plugins/withIncomingCallFullscreen.js`; it adds the Android permission, Firebase service, notification channel, activity flags, and direct Firebase Messaging dependency
@@ -369,7 +372,7 @@ Completed and deployed on 5 July 2026:
 - Android release `DevChat-1.5.6-full-screen-permission.apk` uses version code `21` and detects Android 14+ full-screen-intent denial after sign-in; when blocked, DevChat explains why calls remain behind the keyguard and opens the app-specific full-screen notification special-access page
 - Settings now opens a reusable section menu with separate Appearance and Ringtones pages; Classic Ring, Soft Pulse, and Silent are stored per device and used for in-app incoming calls
 - Android incoming-call pushes use a dedicated maximum-importance `incoming_calls` channel with lock-screen visibility, call-style vibration, and the bundled `incoming_ring` sound; the production backend was backed up at `/opt/bizchat/backups/call-alerts-20260705-153` before activation
-- The iPhone web call screen now switches the host camera by recreating the local camera publication with the requested front/rear facing mode, and the updated web bundle is deployed at `https://bizchat-wine.vercel.app`
+- The iPhone web call screen now switches the host camera by recreating the local camera publication with the requested front/rear facing mode, and the updated web bundle is deployed at `https://chatto.nexovantsolutions.com`
 - Android release `DevChat-1.5.3-call-alerts-settings-camera.apk` uses version code `18`, includes the production API endpoint and custom Android call sound resource, and passed TypeScript, Gradle, signature, metadata, and embedded-bundle verification
 - Online/Last Seen remains driven by authenticated Socket.IO presence with a 25-second disconnect grace period; the People and direct-chat screens consume the realtime update and API fallback fields
 
@@ -392,14 +395,14 @@ Completed and deployed on 28 June 2026:
 - Incoming calls also trigger FCM alerts for registered devices
 - Database migration `database/migrations/003_livekit_calls.sql`, backend tests, mobile type checking, web export, iOS simulator compilation, Android standalone APK build, and native LiveKit/WebRTC linking are complete
 - Production `bizchat-api` includes the authenticated call routes, and both voice-message migration `002` and call migration `003` are applied to `bizchatdb`
-- LiveKit Server `1.13.2` runs under systemd on the Hostinger VPS; Nginx exposes its TLS WebSocket endpoint at `https://api.sahiproducts.com/rtc`, with TCP `7881` and UDP `7882` available for media
-- Production Socket.IO is proxied at `/bizchat/socket.io`, the updated web app is deployed to `https://bizchat-wine.vercel.app`, and Android standalone build `1.0.1` packages the production realtime configuration
+- LiveKit Server `1.13.2` runs under systemd on the Contabo VPS; Nginx exposes its TLS WebSocket endpoint at `https://chatto.api.nexovantsolutions.com/rtc`, with TCP `7881` and UDP `7882` available for media
+- Production Socket.IO is proxied at `/bizchat/socket.io`, the updated web app is deployed to `https://chatto.nexovantsolutions.com`, and Android standalone build `1.0.1` packages the production realtime configuration
 
 Remaining device work:
 
 - Install `DevChat-1.5.6-full-screen-permission.apk` on the receiving Android phone, sign in, select **Open settings** if DevChat reports that full-screen calls are blocked, enable the permission, and verify that an incoming call wakes the locked phone and displays Answer/Decline
 - Continue the two-device call checks on separate networks, including microphone/camera permissions, reconnect, decline, and hang-up behavior
-- Login/basic API requests now route through the Vercel proxy. If an office Wi-Fi filter still blocks `api.sahiproducts.com`, perform realtime/call media testing on mobile data because Socket.IO and LiveKit still use the direct API host.
+- Login/basic API requests now route through the Vercel proxy. If an office Wi-Fi filter still blocks `chatto.api.nexovantsolutions.com`, perform realtime/call media testing on mobile data because Socket.IO and LiveKit still use the direct API host.
 - Native iPhone full-screen incoming-call UI remains pending: iPhone Safari cannot run CallKit/PushKit, and a signed native iPhone build still needs paid Apple Developer signing, VoIP/PushKit entitlement, and APNs credentials
 
 ## Notes on Future Growth

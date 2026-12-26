@@ -75,7 +75,8 @@ export function createAuthRouter(db) {
       ? normalizeMobileNumber(identifier)
       : identifier.toLowerCase();
     const result = await db.query(
-      `SELECT u.*, c.name AS company_name, c.slug AS company_slug, c.status AS company_status
+      `SELECT u.*, c.name AS company_name, c.slug AS company_slug, c.status AS company_status,
+              (c.settings->'studioEnabled' IS NOT DISTINCT FROM 'true'::jsonb) AS studio_enabled
        FROM users u
        JOIN companies c ON c.id = u.company_id
        WHERE (($2 = true AND u.mobile_number = $1) OR ($2 = false AND u.username = $1))
@@ -118,7 +119,8 @@ export function createAuthRouter(db) {
         id: user.company_id,
         name: user.company_name,
         slug: user.company_slug,
-        role: user.role
+        role: user.role,
+        studioEnabled: Boolean(user.studio_enabled)
       }))
     });
   }));

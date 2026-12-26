@@ -12,6 +12,7 @@ export type LoginCompany = {
   name: string;
   slug: string;
   role: 'super_admin' | Role;
+  studioEnabled?: boolean;
 };
 
 export type UserForm = {

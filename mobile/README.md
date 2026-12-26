@@ -47,16 +47,16 @@ automatically use `http://10.0.2.2:5001/api`. For a physical phone, create
 Production API for mobile builds:
 
 ```text
-https://bizchat-wine.vercel.app/api
+https://chatto.nexovantsolutions.com/api
 ```
 
-This Vercel route proxies to `https://api.sahiproducts.com/bizchat/api` and avoids
+This Vercel route proxies to `https://chatto.api.nexovantsolutions.com/bizchat/api` and avoids
 Wi-Fi filters that block the direct API host during login/basic requests.
 
 Production web app:
 
 ```text
-https://bizchat-wine.vercel.app
+https://chatto.nexovantsolutions.com
 ```
 
 Latest Android release: `android/app/build/outputs/apk/release/app-release.apk` (version `1.6.5`, code `30`). This build sends recorded Android voice-message files through the native multipart file uploader instead of converting a React Native URI through `expo/fetch`.

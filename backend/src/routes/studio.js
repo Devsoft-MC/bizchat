@@ -15,6 +15,7 @@ const enabledSetting = "(c.settings->'studioEnabled' IS NOT DISTINCT FROM 'true'
 const companyParams = z.object({ companyId: z.string().uuid() });
 const memberParams = z.object({ userId: z.string().uuid() });
 const enabledInput = z.object({ enabled: z.boolean() });
+const companyStatusInput = z.object({ status: z.enum(['active', 'suspended']) });
 const rolesInput = z.object({
   role: z.enum(['editor', 'approver']),
   granted: z.boolean()
@@ -82,12 +83,15 @@ export function createStudioRouter(db) {
 
   router.get('/companies', requireRole('super_admin'), asyncHandler(async (_request, response) => {
     const result = await db.query(
-      `SELECT c.id, c.name, c.slug, c.timezone, ${enabledSetting} AS enabled,
+      `SELECT c.id, c.name, c.slug, c.country, c.timezone, c.status, ${enabledSetting} AS enabled,
+              EXISTS (SELECT 1 FROM users u WHERE u.company_id = c.id AND u.role = 'super_admin') AS is_platform,
+              (SELECT count(*)::integer FROM departments d WHERE d.company_id = c.id AND d.status = 'active') AS department_count,
+              (SELECT count(*)::integer FROM studio_posts p WHERE p.company_id = c.id) AS post_count,
               (SELECT count(*)::integer FROM users u WHERE u.company_id = c.id AND u.status = 'active') AS staff_count,
               (SELECT concat_ws(' ', u.first_name, u.last_name) FROM users u
                WHERE u.company_id = c.id AND u.role = 'company_admin' AND u.status = 'active'
                ORDER BY (u.id = c.created_by) DESC NULLS LAST, u.created_at, u.id LIMIT 1) AS admin_name
-       FROM companies c WHERE c.status = 'active' ORDER BY c.name, c.slug`
+       FROM companies c ORDER BY c.name, c.slug`
     );
     response.json({ companies: result.rows });
   }));
@@ -122,6 +126,21 @@ export function createStudioRouter(db) {
       [request.params.companyId, request.body.enabled]
     );
     if (!result.rows[0]) throw notFound('Active organisation not found');
+    response.json({ company: result.rows[0] });
+  }));
+
+  // A suspended organisation is locked out by authenticate(); its data is kept.
+  router.patch('/companies/:companyId/status', requireRole('super_admin'), validate(companyParams, 'params'), validate(companyStatusInput), asyncHandler(async (request, response) => {
+    const { companyId } = request.params;
+    const { status } = request.body;
+    const result = await db.query(
+      `UPDATE companies c SET status = $2, updated_at = now()
+       WHERE c.id = $1 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.company_id = c.id AND u.role = 'super_admin')
+       RETURNING c.id, c.name, c.slug, c.status`,
+      [companyId, status]
+    );
+    if (!result.rows[0]) throw notFound('Customer organisation not found');
+    if (status === 'suspended') request.app.get('io')?.in(`company:${companyId}`).disconnectSockets(true);
     response.json({ company: result.rows[0] });
   }));
 

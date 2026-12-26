@@ -165,6 +165,23 @@ test('Account security against PostgreSQL', { skip: !process.env.STUDIO_TEST_DAT
     await api(member, 'get', '/conversations').expect(200);
   });
 
+  await t.test('only a super administrator can suspend a customer organization', async () => {
+    const setStatus = (actor, company, status) => api(actor, 'patch', `/studio/companies/${company.id}/status`).send({ status });
+    await setStatus(admin, other, 'suspended').expect(403);
+    await setStatus(superAdmin, home, 'suspended').expect(404);
+    await setStatus(superAdmin, other, 'deleted').expect(400);
+    await api(emailLookalike, 'get', '/conversations').expect(200);
+    await setStatus(superAdmin, other, 'suspended').expect(200);
+    await api(emailLookalike, 'get', '/conversations').expect(401);
+    const { body } = await api(superAdmin, 'get', '/studio/companies').expect(200);
+    const listed = body.companies.find(({ id }) => id === other.id);
+    assert.equal(listed.status, 'suspended');
+    assert.equal(listed.is_platform, false);
+    assert.equal(body.companies.find(({ id }) => id === home.id).is_platform, true);
+    await setStatus(superAdmin, other, 'active').expect(200);
+    await api(emailLookalike, 'get', '/conversations').expect(200);
+  });
+
   await t.test('role changes and suspended companies apply to existing sessions', async () => {
     await api(admin, 'get', '/users').expect(200);
     await query("UPDATE users SET role = 'user' WHERE id = $1", [admin.id]);

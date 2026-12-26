@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import type { Call, CallSession, CallType, ChatMessage, Company, ConversationSummary, Department, DeviceType, DirectConversation, DirectoryUser, GroupConversation, LoginCompany, LoginInput, Meeting, NewCompanyInput, User, UserEditForm, UserForm } from './types';
 
-const productionApiUrl = 'https://bizchat-wine.vercel.app/api';
+const productionApiUrl = 'https://chatto.nexovantsolutions.com/api';
 
 const defaultApiUrl = Platform.OS === 'web'
   ? '/api'
@@ -279,7 +279,8 @@ export type StudioTranslationProvider = 'openai' | 'mayura';
 export type StudioTranslationResult =
   | { provider: StudioTranslationProvider; status: 'ok'; model: string; translation: string }
   | { provider: StudioTranslationProvider; status: 'unconfigured' | 'unavailable' | 'unsupported' };
-export type StudioCompany = { id: string; name: string; slug?: string; enabled: boolean; timezone?: string; staff_count?: number; admin_name?: string | null };
+export type StudioCompany = { id: string; name: string; slug?: string; enabled: boolean; timezone?: string; country?: string | null;
+  status?: 'active' | 'inactive' | 'suspended'; is_platform?: boolean; staff_count?: number; department_count?: number; post_count?: number; admin_name?: string | null };
 export type StudioMember = {
   id: string;
   first_name: string;
@@ -470,6 +471,12 @@ export function getStudioCompanies(token: string) {
 export function setStudioEnabled(token: string, companyId: string, enabled: boolean) {
   return apiRequest<{ company: StudioCompany }>(`/studio/companies/${companyId}`, {
     method: 'PATCH', body: JSON.stringify({ enabled }),
+  }, token);
+}
+
+export function setCompanyStatus(token: string, companyId: string, status: 'active' | 'suspended') {
+  return apiRequest<{ company: Pick<StudioCompany, 'id' | 'name' | 'slug' | 'status'> }>(`/studio/companies/${companyId}/status`, {
+    method: 'PATCH', body: JSON.stringify({ status }),
   }, token);
 }
 

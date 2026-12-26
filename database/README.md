@@ -57,7 +57,7 @@ VPS production:    bizchatdb
 
 Develop and test locally first. Move to VPS staging only after the backend APIs and schema are stable.
 
-## Hostinger VPS Production with DBeaver
+## Contabo VPS Production with DBeaver
 
 Use an SSH tunnel in DBeaver instead of exposing PostgreSQL port `5432` publicly.
 

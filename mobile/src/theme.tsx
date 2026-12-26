@@ -4,7 +4,7 @@ import { sessionStorage } from './session-storage';
 
 const THEME_KEY = 'devchat_theme';
 
-export type ThemeId = 'system' | 'midnight' | 'dark' | 'forest' | 'royal' | 'coral' | 'gold';
+export type ThemeId = 'system' | 'enterprise' | 'cream' | 'dark' | 'forest' | 'royal' | 'coral' | 'gold';
 
 export type ThemePalette = {
   id: Exclude<ThemeId, 'system'>;
@@ -27,17 +27,23 @@ export type ThemePalette = {
 };
 
 export const themePalettes: Record<Exclude<ThemeId, 'system'>, ThemePalette> = {
-  midnight: {
-    id: 'midnight', name: 'Cream & Burgundy', description: 'Warm cream, burgundy headings, and teal accents',
+  enterprise: {
+    id: 'enterprise', name: 'NexoChat Blue', description: 'Clean white with royal blue accents',
+    header: '#FFFFFF', headerRaised: '#EFF6FF', accent: '#2563EB', accentPressed: '#1D4ED8',
+    page: '#F8FAFC', surface: '#FFFFFF', surfaceAlt: '#F1F5F9', border: '#E2E8F0',
+    text: '#0F172A', muted: '#475569', onAccent: '#FFFFFF', headerText: '#0F172A', headerMuted: '#475569', avatar: '#EFF6FF',
+  },
+  cream: {
+    id: 'cream', name: 'Cream & Burgundy', description: 'Warm cream, burgundy headings, and teal accents',
     header: '#FDF6E8', headerRaised: '#F3E7DD', accent: '#146A5A', accentPressed: '#105346',
     page: '#FDF6E8', surface: '#FFFAF1', surfaceAlt: '#F3E7DD', border: '#E2C9C5',
     text: '#2C1820', muted: '#6E5058', onAccent: '#FFFAF1', headerText: '#681A33', headerMuted: '#6E5058', avatar: '#E9D7D9',
   },
   dark: {
-    id: 'dark', name: 'Dark mode', description: 'Comfortable in low light',
-    header: '#050B12', headerRaised: '#13202C', accent: '#46A6FF', accentPressed: '#2189E8',
-    page: '#07111B', surface: '#102131', surfaceAlt: '#172B3F', border: '#2C4358',
-    text: '#F2F7FC', muted: '#A9BBCB', onAccent: '#06111C', headerText: '#FFFFFF', headerMuted: '#AFC2D3', avatar: '#203B55',
+    id: 'dark', name: 'Dark mode', description: 'Navy, comfortable in low light',
+    header: '#0B1120', headerRaised: '#1E293B', accent: '#60A5FA', accentPressed: '#3B82F6',
+    page: '#0B1120', surface: '#111827', surfaceAlt: '#1E293B', border: '#334155',
+    text: '#F1F5F9', muted: '#A8B5C7', onAccent: '#0B1120', headerText: '#F8FAFC', headerMuted: '#A8B5C7', avatar: '#1E3A5F',
   },
   forest: {
     id: 'forest', name: 'Forest Dark', description: 'Calm and grounded',
@@ -75,11 +81,12 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
-  const [selection, setSelection] = useState<ThemeId>('midnight');
+  const [selection, setSelection] = useState<ThemeId>('enterprise');
 
   useEffect(() => {
     sessionStorage.getItem(THEME_KEY).then((saved) => {
-      if (saved && (saved === 'system' || saved in themePalettes)) setSelection(saved as ThemeId);
+      // 'midnight' was the old default, and the light mode button saved it without anyone choosing it.
+      if (saved && saved !== 'midnight' && (saved === 'system' || saved in themePalettes)) setSelection(saved as ThemeId);
     }).catch(() => {});
   }, []);
 
@@ -90,7 +97,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const theme = useMemo(() => {
     if (selection !== 'system') return themePalettes[selection];
-    if (systemScheme !== 'dark') return themePalettes.midnight;
+    if (systemScheme !== 'dark') return themePalettes.enterprise;
     return themePalettes.dark;
   }, [selection, systemScheme]);
 

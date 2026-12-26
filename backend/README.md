@@ -13,8 +13,11 @@ npm run dev
 The API runs at `http://localhost:5001` by default. Port 5001 is used because
 macOS AirPlay commonly occupies port 5000.
 
-Production is managed by PM2 as `bizchat-api`, bound to `127.0.0.1:5001`, and
-proxied by Nginx at `https://api.sahiproducts.com/bizchat/api`.
+Production runs on the Contabo VPS as the systemd service `bizchat-backend`, from
+`/opt/bizchat/backend`, with its settings in `/etc/bizchat/backend.env`. Do not run
+`deploy/install-vps.sh` there: it is a first-install script that resets credentials.
+The service is bound to `127.0.0.1:5001` and
+proxied by Nginx at `https://chatto.api.nexovantsolutions.com/bizchat/api`.
 
 ## Verify
 
@@ -88,7 +91,7 @@ Apply `database/migrations/003_livekit_calls.sql`, then configure `LIVEKIT_URL`,
 
 Production must route the public Socket.IO path to this Node process and provide a TLS-enabled LiveKit endpoint reachable by mobile devices. CallKit/PushKit-style background call presentation is intentionally deferred.
 
-The VPS deployment templates use the existing `api.sahiproducts.com` certificate for LiveKit WebSockets at `/rtc`, while LiveKit media uses TCP `7881` and UDP `7882`. Install `livekit-server`, copy `deploy/livekit.yaml.example` to `/etc/livekit.yaml`, install `deploy/livekit.service`, open those two media ports in both the host and provider firewalls, and keep the generated API key/secret synchronized with the private Nexochat `.env`.
+The VPS deployment templates use the existing `chatto.api.nexovantsolutions.com` certificate for LiveKit WebSockets at `/rtc`, while LiveKit media uses TCP `7881` and UDP `7882`. Install `livekit-server`, copy `deploy/livekit.yaml.example` to `/etc/livekit.yaml`, install `deploy/livekit.service`, open those two media ports in both the host and provider firewalls, and keep the generated API key/secret synchronized with the private Nexochat `.env`.
 
 ## Create iCON Systems Locally
 

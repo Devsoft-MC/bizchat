@@ -15,6 +15,7 @@ const labels = {
 
 const views = ['All versions', 'Needs review', 'Ready to publish', 'Scheduled', 'Content calendar', 'Publication history'] as const;
 type DestinationView = typeof views[number];
+export type PublishView = 'Ready to publish' | 'Scheduled' | 'Publication history';
 const workspaceViews = {
   create: ['All versions'],
   review: ['Needs review'],
@@ -39,9 +40,10 @@ function readPostingTime(input: string) {
   return date.toISOString();
 }
 
-export default function StudioPostDestinations({ token, userId, admin, revision, timezone, section }: {
+export default function StudioPostDestinations({ token, userId, admin, revision, timezone, section, initialView }: {
   token: string; userId: string; admin: boolean; revision: number; timezone: string;
   section: keyof typeof workspaceViews;
+  initialView?: PublishView;
 }) {
   const { theme } = useTheme();
   const [items, setItems] = useState<StudioPostDestination[]>([]);
@@ -50,7 +52,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const availableViews: readonly DestinationView[] = workspaceViews[section];
-  const [view, setView] = useState<DestinationView>(availableViews[0]);
+  const [view, setView] = useState<DestinationView>(section === 'publish' && initialView ? initialView : availableViews[0]);
   const [accountId, setAccountId] = useState('');
   const [openPost, setOpenPost] = useState('');
   const [calendarDestination, setCalendarDestination] = useState('');

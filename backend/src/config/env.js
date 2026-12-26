@@ -17,7 +17,7 @@ const envSchema = z.object({
   FCM_SERVICE_ACCOUNT_BASE64: z.string().optional(),
   WEB_PUSH_PUBLIC_KEY: optionalString,
   WEB_PUSH_PRIVATE_KEY: optionalString,
-  WEB_PUSH_SUBJECT: z.string().default('mailto:admin@sahiproducts.com'),
+  WEB_PUSH_SUBJECT: z.string().default('https://chatto.nexovantsolutions.com'),
   LIVEKIT_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
   LIVEKIT_API_KEY: optionalString,
   LIVEKIT_API_SECRET: optionalString,

@@ -17,6 +17,7 @@ import {
   EyeOff,
   FileText,
   Forward,
+  House,
   KeyRound,
   LogOut,
   Mail,
@@ -68,22 +69,30 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import CallRoom from './src/CallRoom';
-import StudioScreen from './src/StudioScreen';
+import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
+import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
+import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
+import { PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans/700Bold';
+import { useFonts } from 'expo-font';
+import StudioScreen, { type WorkspaceSection } from './src/StudioScreen';
+import PlatformConsole from './src/PlatformConsole';
+import LoginScreen from './src/LoginScreen';
+import { DIAL_CODES } from './src/dial-codes';
+import { SoftButton } from './src/ui';
 import DepartmentManagement from './src/DepartmentManagement';
 import StudioMemberAccess from './src/StudioMemberAccess';
 import type { TeamShortcut } from './src/StudioHome';
-import { getStudioAccess, getStudioSocialAccounts, linkAccount, removeProfilePhoto, updateUserStatus } from './src/api';
+import { getStudioAccess, linkAccount, removeProfilePhoto, updateUserStatus } from './src/api';
 import { IncomingRingtone, RINGTONE_OPTIONS, RingtonePreview, stopCallToneAudio, type RingtoneId } from './src/CallTone';
 import { ApiError, changeUserPassword, createCompany, createGroupConversation, createMeeting, createUser, deleteConversationMessage, deleteMeeting, deleteUser, downloadConversationAttachment, endCall, forwardConversationMessage, getCall, getCallHistory, getCallSession, getConversationAttachmentAudioSource, getConversationMessages, getConversations, getCurrentCompany, getCurrentUser, getDepartments, getDirectoryUsers, getIncomingCall, getMeetings, getOrCreateDirectConversation, getProfilePhotoUrl, getUsers, loadProfilePhotoBlob, login, markConversationDelivered, markConversationRead, respondToCall, selectLoginCompany, sendConversationMessage, startCall, switchCompany, updateMeeting, updateUser, updateUserRole, uploadConversationAttachment, uploadConversationAttachmentFromUri, uploadProfilePhoto, uploadProfilePhotoFromUri } from './src/api';
 import { dismissConversationNotifications, registerNativePushToken, unregisterNativePushToken } from './src/push-notifications';
 import { connectRealtime } from './src/realtime';
 import { abandonRecordingAudioFocus, requestRecordingAudioFocus } from './src/recording-audio-focus';
-import { sessionStorage } from './src/session-storage';
+import { authSession, sessionStorage } from './src/session-storage';
 import { ThemeProvider, themePalettes, useTheme, type ThemeId } from './src/theme';
 import { disableWebPushNotifications, enableWebPushNotifications, getWebPushState, refreshWebPushSubscription, webPushSubscriptionKnown, type WebPushState } from './src/web-push';
 import type { Call, CallSession, CallType, ChatMessage, Company, ConversationSummary, Department, DirectoryUser, GroupConversation, LoginCompany, LoginInput, Meeting, NewCompanyInput, User, UserEditForm, UserForm } from './src/types';
 
-const SESSION_KEY = 'bizchat_admin_token';
 const LAST_COMPANY_KEY = 'bizchat_last_company';
 const RINGTONE_KEY = 'devchat_ringtone';
 const CLASSIC_FONT = Platform.select({ ios: 'Georgia', android: 'serif', web: 'Georgia' });
@@ -124,20 +133,6 @@ function emptyMeetingForm() {
     participantIds: [] as string[],
   };
 }
-const DIAL_CODES = [
-  { country: 'Saudi Arabia', code: '+966' },
-  { country: 'India', code: '+91' },
-  { country: 'United Arab Emirates', code: '+971' },
-  { country: 'Bahrain', code: '+973' },
-  { country: 'Kuwait', code: '+965' },
-  { country: 'Oman', code: '+968' },
-  { country: 'Qatar', code: '+974' },
-  { country: 'United Kingdom', code: '+44' },
-  { country: 'United States / Canada', code: '+1' },
-  { country: 'Egypt', code: '+20' },
-  { country: 'Pakistan', code: '+92' },
-  { country: 'Philippines', code: '+63' },
-];
 
 function companyInitials(name?: string) {
   if (!name) return 'C';
@@ -270,6 +265,7 @@ export default function App() {
 
 function AppContent() {
   const { theme } = useTheme();
+  const [fontsLoaded, fontError] = useFonts({ Inter_400Regular, Inter_500Medium, Inter_600SemiBold, PlusJakartaSans_700Bold });
   const [token, setToken] = useState<string | null>(null);
   const [lastCompany, setLastCompany] = useState<Company | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
@@ -280,7 +276,7 @@ function AppContent() {
   useEffect(() => {
     async function restoreSession() {
       const [savedToken, savedCompany] = await Promise.all([
-        sessionStorage.getItem(SESSION_KEY),
+        authSession.get(),
         sessionStorage.getItem(LAST_COMPANY_KEY),
       ]);
       if (savedCompany) {
@@ -301,7 +297,7 @@ function AppContent() {
           await sessionStorage.setItem(LAST_COMPANY_KEY, JSON.stringify(currentCompany));
           setToken(savedToken);
         } catch {
-          await sessionStorage.removeItem(SESSION_KEY);
+          await authSession.clear();
         }
       }
       setCheckingSession(false);
@@ -309,8 +305,8 @@ function AppContent() {
     restoreSession();
   }, []);
 
-  async function handleAuthenticated(accessToken: string, deepLink?: PendingDeepLink) {
-    await sessionStorage.setItem(SESSION_KEY, accessToken);
+  async function handleAuthenticated(accessToken: string, deepLink?: PendingDeepLink, remember?: boolean) {
+    await authSession.set(accessToken, remember);
     try {
       const company = await getCurrentCompany(accessToken);
       setLastCompany(company);
@@ -354,7 +350,7 @@ function AppContent() {
         disableWebPushNotifications(token),
       ]);
     }
-    await sessionStorage.removeItem(SESSION_KEY);
+    await authSession.clear();
     cancelCompanySwitch();
     setSwitchingOrganization(false);
     setToken(null);
@@ -386,20 +382,21 @@ function AppContent() {
     return () => subscription.remove();
   }, [token]);
 
-  if (checkingSession) return <LoadingScreen />;
+  if (checkingSession || (!fontsLoaded && !fontError)) return <LoadingScreen />;
 
   return (
     <SafeAreaProvider style={[styles.safeArea, { backgroundColor: theme.page }]}>
-      <StatusBar style={theme.id === 'midnight' ? 'dark' : 'light'} />
+      <StatusBar style={theme.id === 'enterprise' || theme.id === 'cream' ? 'dark' : 'light'} />
       {token && !switchingOrganization ? (
         <AdminApp token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={() => setPendingDeepLink(null)}
+          onOpenConversation={(conversationId) => setPendingDeepLink({ conversationId })}
           onRequestCompanySwitch={requestCompanySwitch} onSwitchOrganization={() => setSwitchingOrganization(true)} onLogout={handleLogout} />
       ) : (
         <LoginScreen company={lastCompany} onCancel={token ? () => setSwitchingOrganization(false) : undefined}
-          onAuthenticated={async (accessToken) => {
+          onAuthenticated={async (accessToken, remember) => {
             // Lets this device keep receiving the previous organization's alerts. Sign-in works without it.
             if (token) await linkAccount(accessToken, token).catch(() => {});
-            await handleAuthenticated(accessToken);
+            await handleAuthenticated(accessToken, undefined, remember);
             setSwitchingOrganization(false);
           }} />
       )}
@@ -455,35 +452,61 @@ function CompanyPasswordPrompt({ companyName, onSubmit, onCancel }: {
   );
 }
 
-function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onLogout }: {
-  token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void;
+type AdminScreen = 'platform' | 'workspace' | 'people' | 'users' | 'create' | 'edit' | 'password';
+
+function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConversation, onRequestCompanySwitch, onSwitchOrganization, onLogout }: {
+  token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onOpenConversation: (conversationId: string) => void;
   onRequestCompanySwitch: CompanySwitchHandler; onSwitchOrganization: () => void; onLogout: () => Promise<void>;
 }) {
-  const [screen, setScreen] = useState<'users' | 'people' | 'create' | 'company' | 'edit' | 'password' | 'studio'>('users');
+  const [screen, setScreen] = useState<AdminScreen>('people');
+  const [section, setSection] = useState<WorkspaceSection>('home');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [hasStudio, setHasStudio] = useState(false);
   const [checkingRole, setCheckingRole] = useState(true);
-  const [organizationReturn, setOrganizationReturn] = useState<'users' | 'studio'>('users');
-  const [teamView, setTeamView] = useState<TeamShortcut>('chats');
+  const [teamRequest, setTeamRequest] = useState<{ view: TeamShortcut; id: number }>({ view: 'chats', id: 0 });
+  const [unread, setUnread] = useState(0);
+  const openingLink = useRef(false);
+  openingLink.current = Boolean(pendingDeepLink);
 
   function openTeam(view: TeamShortcut = 'chats') {
-    setTeamView(view);
+    setTeamRequest((current) => ({ view, id: current.id + 1 }));
     setScreen('people');
   }
 
-  function openStudio() {
-    setTeamView('chats');
-    setScreen('studio');
+  function openWorkspace(next: WorkspaceSection) {
+    setSection(next);
+    setScreen('workspace');
   }
 
+  // Each account starts where its work is. Without Studio, that is Team chat.
+  const isSuperAdmin = currentUser?.role === 'super_admin';
+  const isCompanyAdmin = currentUser?.role === 'company_admin';
+  const goHome = isSuperAdmin ? () => setScreen('platform')
+    : hasStudio ? () => openWorkspace('home')
+    : isCompanyAdmin ? () => openWorkspace('admin') : undefined;
+  const showUsers = () => isSuperAdmin ? setScreen('users') : openWorkspace('users');
+
   useEffect(() => {
-    getCurrentUser(token)
-      .then(setCurrentUser)
-      .catch(async (error) => {
+    let active = true;
+    async function load() {
+      try {
+        const [user, access] = await Promise.all([getCurrentUser(token), getStudioAccess(token).catch(() => null)]);
+        if (!active) return;
+        const studio = Boolean(access?.canAccessWorkspace);
+        setCurrentUser(user);
+        setHasStudio(studio);
+        setSection('home');
+        if (!openingLink.current) setScreen(user.role === 'super_admin' ? 'platform' : studio ? 'workspace' : 'people');
+      } catch (error) {
         if (error instanceof ApiError && error.status === 401) await onLogout();
-      })
-      .finally(() => setCheckingRole(false));
-  }, [token, onLogout]);
+      } finally {
+        if (active) setCheckingRole(false);
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [token]);
 
   useEffect(() => {
     const presenceSocket = connectRealtime(token);
@@ -495,53 +518,55 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onRequestC
   }, [pendingDeepLink]);
 
   useEffect(() => {
-    if (Platform.OS !== 'android' || screen === 'users') return undefined;
+    if (Platform.OS !== 'android' || screen === 'people' || screen === 'platform' || screen === 'workspace') return undefined;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      setScreen(screen === 'password' ? 'edit' : 'users');
+      if (screen === 'password') setScreen('edit');
+      else if (screen === 'edit' || screen === 'create') showUsers();
+      else goHome?.();
       return true;
     });
     return () => subscription.remove();
-  }, [screen]);
+  }, [screen, hasStudio, currentUser?.role]);
 
   if (checkingRole || !currentUser) return <LoadingScreen />;
 
-  if (screen === 'studio') {
-    return <StudioScreen key={token} token={token} onBack={() => setScreen('users')} onTeam={openTeam}
-      onCreateOrganization={currentUser.role === 'super_admin' ? () => { setOrganizationReturn('studio'); setScreen('company'); } : undefined} />;
+  const userList = (embedded: boolean) => <UserListScreen token={token} embedded={embedded}
+    onCreate={() => setScreen('create')} onBack={() => setScreen('platform')} onPeople={() => openTeam()}
+    onEdit={(user) => { setSelectedUser(user); setScreen('edit'); }} onSwitchOrganization={onSwitchOrganization} onLogout={onLogout} />;
+
+  function content(user: User) {
+    if (screen === 'platform') {
+      return <PlatformConsole token={token} onTeam={() => openTeam()} onStaff={() => setScreen('users')} onSwitchOrganization={onSwitchOrganization} onLogout={onLogout}
+        renderCreate={(onCreated) => <CreateCompanyScreen token={token} onCreated={onCreated} onLogout={onLogout} />} />;
+    }
+    if (screen === 'workspace') {
+      return <StudioScreen key={token} token={token} user={user} initialSection={section} unread={unread} onTeam={openTeam}
+        renderUsers={() => userList(true)} renderDepartments={() => <DepartmentManagement token={token} onChange={() => {}} />} onAddEmployee={() => setScreen('create')}
+        onOpenConversation={onOpenConversation} onSwitchOrganization={onSwitchOrganization} onLogout={onLogout} />;
+    }
+    if (screen === 'create') return <CreateUserScreen token={token} onCreated={showUsers} onBack={showUsers} onLogout={onLogout} />;
+    if (screen === 'users') return userList(false);
+    if (screen === 'edit' && selectedUser) {
+      return <EditUserScreen token={token} user={selectedUser} canChangeStatus={user.id !== selectedUser.id && selectedUser.role !== 'super_admin'}
+        onStatusChanged={setSelectedUser} onSaved={(saved) => { setSelectedUser(saved); showUsers(); }} onPassword={() => setScreen('password')} onBack={showUsers} onLogout={onLogout} />;
+    }
+    if (screen === 'password' && selectedUser) {
+      return <ChangePasswordScreen token={token} user={selectedUser} onBack={() => setScreen('edit')} onDone={() => setScreen('edit')} onLogout={onLogout} />;
+    }
+    return null;
   }
 
-  if (currentUser.role === 'user') {
-    return <PeopleDirectoryScreen token={token} initialView={teamView} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onOpenStudio={openStudio} onLogout={onLogout} />;
-  }
-
-  if (screen === 'create') {
-    return <CreateUserScreen token={token} onCreated={() => setScreen('users')} onBack={() => setScreen('users')} onLogout={onLogout} />;
-  }
-  if (screen === 'company' && currentUser.role === 'super_admin') {
-    return <CreateCompanyScreen token={token} onCreated={() => setScreen('studio')} onBack={() => setScreen(organizationReturn)} onLogout={onLogout} />;
-  }
-  if (screen === 'people') {
-    return <PeopleDirectoryScreen token={token} initialView={teamView} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onBack={() => setScreen('users')} onManageUsers={() => setScreen('users')} onOpenStudio={openStudio} onLogout={onLogout} />;
-  }
-  if (screen === 'edit' && selectedUser) {
-    return <EditUserScreen token={token} user={selectedUser} canChangeStatus={currentUser.id !== selectedUser.id && selectedUser.role !== 'super_admin'}
-      onStatusChanged={setSelectedUser} onSaved={(user) => { setSelectedUser(user); setScreen('users'); }} onPassword={() => setScreen('password')} onBack={() => setScreen('users')} onLogout={onLogout} />;
-  }
-  if (screen === 'password' && selectedUser) {
-    return <ChangePasswordScreen token={token} user={selectedUser} onBack={() => setScreen('edit')} onDone={() => setScreen('edit')} onLogout={onLogout} />;
-  }
-  return (
-    <UserListScreen
-      token={token}
-      onCreate={() => setScreen('create')}
-      onOpenCompany={currentUser.role === 'super_admin' ? () => { setOrganizationReturn('users'); setScreen('company'); } : undefined}
-      onOpenStudio={openStudio}
-      onPeople={() => openTeam()}
-      onEdit={(user) => { setSelectedUser(user); setScreen('edit'); }}
-      onSwitchOrganization={onSwitchOrganization}
-      onLogout={onLogout}
-    />
-  );
+  // Team stays mounted behind every screen, so calls ring and unread counts update anywhere,
+  // and answering a call does not discard a half-written post.
+  const inTeam = screen === 'people';
+  return <View style={styles.flex}>
+    {inTeam ? null : <View style={styles.flex}>{content(currentUser)}</View>}
+    <View style={inTeam ? styles.flex : styles.callLayer}>
+      <PeopleDirectoryScreen token={token} hidden={!inTeam} request={teamRequest} onUnread={setUnread} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled}
+        onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onBack={goHome} backLabel={hasStudio ? 'Home' : 'Admin'}
+        onManageUsers={isSuperAdmin || isCompanyAdmin ? showUsers : undefined} onLogout={onLogout} />
+    </View>
+  </View>;
 }
 
 function LoadingScreen() {
@@ -556,193 +581,22 @@ function LoadingScreen() {
   );
 }
 
-function LoginScreen({ company, onAuthenticated, onCancel }: { company: Company | null; onAuthenticated: (token: string) => Promise<void>; onCancel?: () => void }) {
-  const { theme } = useTheme();
-  const { width } = useWindowDimensions();
-  const isWideLogin = Platform.OS === 'web' && width >= 860;
-  const [values, setValues] = useState<LoginInput>({
-    loginMethod: 'mobile',
-    dialCode: '+91',
-    identifier: '',
-    password: '',
-  });
-  const [companySelection, setCompanySelection] = useState<{ token: string; companies: LoginCompany[] } | null>(null);
-  const [companyQuery, setCompanyQuery] = useState('');
-  const [showPasswordHelp, setShowPasswordHelp] = useState(false);
-  const [selectingCompanyId, setSelectingCompanyId] = useState<string | null>(null);
-  const [showPassword, setShowPassword] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-
-  async function handleLogin() {
-    if (!values.identifier.trim() || values.password.length < 8) {
-      setError(values.loginMethod === 'mobile'
-        ? 'Enter your mobile number and password.'
-        : 'Enter your username and password.');
-      return;
-    }
-    setSubmitting(true);
-    setError('');
-    try {
-      const session = await login(values);
-      if (session.requiresCompanySelection) {
-        setCompanyQuery('');
-        setCompanySelection({ token: session.selectionToken, companies: session.companies });
-      } else {
-        await onAuthenticated(session.token);
-      }
-    } catch (loginError) {
-      setError(loginError instanceof ApiError ? loginError.message : 'Unable to connect to the communication server.');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleCompanySelection(company: LoginCompany) {
-    if (!companySelection) return;
-    setSelectingCompanyId(company.id);
-    setError('');
-    try {
-      const session = await selectLoginCompany(companySelection.token, company.id);
-      await onAuthenticated(session.token);
-    } catch (selectionError) {
-      setError(selectionError instanceof ApiError ? selectionError.message : 'The company could not be opened.');
-    } finally {
-      setSelectingCompanyId(null);
-    }
-  }
-
-  if (companySelection) {
-    return (
-      <ScrollView contentContainerStyle={[styles.loginPage, { backgroundColor: theme.header }]} keyboardShouldPersistTaps="handled">
-        <View style={[styles.loginInner, styles.loginPanel, { backgroundColor: theme.surface }]}>
-          <View style={styles.loginHeading}>
-            <Text accessibilityRole="header" style={[styles.screenTitle, { color: theme.headerText }]}>Choose an organization</Text>
-            <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{companySelection.companies.length} available workspaces</Text>
-          </View>
-          {companySelection.companies.length > 3 ? <Field label="Find an organization" value={companyQuery} onChangeText={setCompanyQuery} /> : null}
-          <View style={styles.companyChoiceList}>
-            {companySelection.companies.filter(({ name }) => name.toLowerCase().includes(companyQuery.trim().toLowerCase())).map((company) => (
-              <Pressable
-                key={company.id}
-                accessibilityRole="button"
-                accessibilityLabel={`Continue with ${company.name}`}
-                disabled={Boolean(selectingCompanyId)}
-                onPress={() => handleCompanySelection(company)}
-                style={({ pressed }) => [styles.companyChoiceCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed, selectingCompanyId && styles.disabled]}
-              >
-                <View style={[styles.companyChoiceIcon, { backgroundColor: theme.avatar }]}><Text style={[styles.companyChoiceInitials, { color: theme.accent }]}>{companyInitials(company.name)}</Text></View>
-                <View style={styles.flex}>
-                  <Text style={[styles.companyChoiceName, { color: theme.text }]}>{company.name}</Text>
-                  <Text style={[styles.companyChoiceRole, { color: theme.muted }]}>{company.role === 'super_admin' ? 'Super Admin' : company.role === 'company_admin' ? 'Company Admin' : 'User'}</Text>
-                </View>
-                {selectingCompanyId === company.id ? <ActivityIndicator size="small" color={theme.accent} /> : <Text style={[styles.companyChoiceArrow, { color: theme.accent }]}>›</Text>}
-              </Pressable>
-            ))}
-          </View>
-          {error ? <FeedbackMessage type="error" message={error} /> : null}
-          <Pressable accessibilityRole="button" onPress={() => { setCompanySelection(null); setValues({ ...values, password: '' }); setError(''); }} style={({ pressed }) => [styles.backToLoginButton, pressed && styles.pressed]}>
-            <Text style={[styles.backToLoginText, { color: theme.accent }]}>Sign in with a different account</Text>
-          </Pressable>
-          {onCancel ? <Pressable accessibilityRole="button" disabled={Boolean(selectingCompanyId)} onPress={onCancel} style={styles.backToLoginButton}>
-            <Text style={[styles.backToLoginText, { color: theme.accent }]}>Keep current organization</Text>
-          </Pressable> : null}
-        </View>
-      </ScrollView>
-    );
-  }
-
-  const brandName = company?.name ?? 'Company';
-
-  const loginForm = (
-    <View style={[styles.loginPanel, isWideLogin && styles.loginPanelWide, { backgroundColor: theme.surface }]}>
-            <View style={styles.loginHeading}>
-              <Text accessibilityRole="header" style={[styles.screenTitle, { color: theme.headerText }]}>{onCancel ? 'Switch organization' : 'Sign in to Nexochat'}</Text>
-              <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{onCancel ? 'Sign in to the organization you want to open.' : 'Open your Team and Studio workspace.'}</Text>
-            </View>
-            <View style={styles.segmentedControl}>
-              <Segment label="Mobile number" selected={values.loginMethod === 'mobile'} onPress={() => {
-                if (values.loginMethod !== 'mobile') setValues({ ...values, loginMethod: 'mobile', identifier: '' });
-                setError('');
-              }} />
-              <Segment label="Username" selected={values.loginMethod === 'username'} onPress={() => {
-                if (values.loginMethod !== 'username') setValues({ ...values, loginMethod: 'username', identifier: '' });
-                setError('');
-              }} />
-            </View>
-            {values.loginMethod === 'mobile' ? (
-              <PhoneIdentityField label="Mobile number" dialCode={values.dialCode} onDialCodeChange={(dialCode) => setValues({ ...values, dialCode })} value={values.identifier} onChangeText={(identifier) => setValues({ ...values, identifier })} />
-            ) : (
-              <Field label="Username" autoCapitalize="none" autoCorrect={false} maxLength={80} value={values.identifier} onChangeText={(identifier) => setValues({ ...values, identifier })} />
-            )}
-            <Field label="Password" value={values.password} onChangeText={(password) => setValues({ ...values, password })} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color={theme.muted} /> : <Eye size={19} color={theme.muted} />} />} />
-            {error ? <FeedbackMessage type="error" message={error} /> : null}
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: showPasswordHelp }}
-              onPress={() => setShowPasswordHelp(!showPasswordHelp)} style={styles.backToLoginButton}>
-              <Text style={[styles.backToLoginText, { color: theme.accent }]}>Forgot password?</Text>
-            </Pressable>
-            {showPasswordHelp ? <Text style={{ color: theme.muted }}>Ask your workspace administrator to reset your password.</Text> : null}
-            <PrimaryButton label="Sign in" loading={submitting} onPress={handleLogin} />
-            {onCancel ? <Pressable accessibilityRole="button" disabled={submitting} onPress={onCancel} style={styles.backToLoginButton}>
-              <Text style={[styles.backToLoginText, { color: theme.accent }]}>Keep current organization</Text>
-            </Pressable> : null}
-    </View>
-  );
-
-  return (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={[styles.loginPage, isWideLogin && styles.loginPageWide, { backgroundColor: theme.header }]} keyboardShouldPersistTaps="handled">
-        {isWideLogin ? (
-          <View style={[styles.loginSplitShell, { backgroundColor: theme.page }]}>
-            <View style={[styles.loginStoryPanel, { backgroundColor: theme.header }]}>
-              <View style={styles.loginStoryBrand}>
-                <View style={[styles.brandMark, { backgroundColor: theme.accent }]}><Text style={styles.brandMarkText}>{companyInitials(brandName)}</Text></View>
-                <View style={styles.flex}>
-                  <Text style={[styles.loginStoryCompany, { color: theme.headerText }]}>{brandName}</Text>
-                  <Text style={[styles.productLabel, { color: theme.headerMuted }]}>Nexochat workspace</Text>
-                </View>
-              </View>
-              <View style={styles.loginStoryCopy}>
-                <Text style={[styles.loginStoryTitle, { color: theme.headerText }]}>One workspace for everyone you work with.</Text>
-                <Text style={[styles.loginStoryText, { color: theme.headerMuted }]}>Chat, call, and share files securely with your company in one focused place.</Text>
-              </View>
-              <View style={[styles.loginTrustPill, { backgroundColor: theme.headerRaised }]}>
-                <View style={[styles.loginTrustDot, { backgroundColor: theme.accent }]} />
-                <Text style={[styles.loginTrustText, { color: theme.headerText }]}>Private company communication</Text>
-              </View>
-            </View>
-            <View style={[styles.loginFormStage, { backgroundColor: theme.page }]}>{loginForm}</View>
-          </View>
-        ) : (
-          <View style={styles.loginInner}>
-            <View style={styles.loginHero}>
-              <View style={[styles.brandMark, { backgroundColor: theme.accent }]}><Text style={styles.brandMarkText}>{companyInitials(brandName)}</Text></View>
-              <View style={styles.flex}>
-                <Text style={[styles.companyName, { color: theme.headerText }]}>{brandName}</Text>
-                <Text style={[styles.productLabel, { color: theme.headerMuted }]}>Nexochat workspace</Text>
-              </View>
-            </View>
-            {loginForm}
-          </View>
-        )}
-      </ScrollView>
-    </KeyboardAvoidingView>
-  );
-}
-
-function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onBack, onManageUsers, onOpenStudio, onLogout }: { token: string; initialView: TeamShortcut; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onRequestCompanySwitch: CompanySwitchHandler; onSwitchOrganization: () => void; onBack?: () => void; onManageUsers?: () => void; onOpenStudio?: () => void; onLogout: () => Promise<void> }) {
+function PeopleDirectoryScreen({ token, hidden, request, onUnread, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onBack, backLabel, onManageUsers, onLogout }: {
+  token: string; hidden: boolean; request: { view: TeamShortcut; id: number }; onUnread: (count: number) => void;
+  pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onRequestCompanySwitch: CompanySwitchHandler;
+  onSwitchOrganization: () => void; onBack?: () => void; backLabel: string; onManageUsers?: () => void; onLogout: () => Promise<void>;
+}) {
   const { theme } = useTheme();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isDesktopWorkspace = Platform.OS === 'web' && width >= 900;
-  const [workspaceTab, setWorkspaceTab] = useState<'chats' | 'calendar' | 'calls' | 'settings'>(
-    initialView === 'calls' ? 'calls' : initialView === 'meetings' || initialView === 'schedule' ? 'calendar' : 'chats');
+  const [workspaceTab, setWorkspaceTab] = useState<'chats' | 'calendar' | 'calls' | 'settings'>('chats');
   const [chatFilter, setChatFilter] = useState<'direct' | 'groups'>('direct');
-  const [showDirectory, setShowDirectory] = useState(initialView === 'people');
+  const [showDirectory, setShowDirectory] = useState(false);
   const [directoryQuery, setDirectoryQuery] = useState('');
   const [onlineOnly, setOnlineOnly] = useState(false);
   const [chatQuery, setChatQuery] = useState('');
-  const [showMeetingForm, setShowMeetingForm] = useState(initialView === 'schedule');
+  const [showMeetingForm, setShowMeetingForm] = useState(false);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [meetingForm, setMeetingForm] = useState(emptyMeetingForm);
   const [editingMeetingId, setEditingMeetingId] = useState<string | null>(null);
@@ -773,7 +627,23 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
   const notificationInitialized = useRef(false);
   const dismissedCallIds = useRef<Set<string>>(new Set());
 
+  const [callNotice, setCallNotice] = useState('');
   const unreadTotal = conversations.reduce((total, item) => total + Number(item.unread_count || 0), 0);
+  useEffect(() => { onUnread(unreadTotal); }, [unreadTotal]);
+
+  // Opens the tab that another screen asked for.
+  useEffect(() => {
+    if (!request.id) return;
+    const { view } = request;
+    setSelectedPerson(null);
+    setSelectedGroup(null);
+    setShowCreateGroup(false);
+    setShowInbox(view === 'inbox');
+    setShowDirectory(view === 'people');
+    setShowMeetingForm(view === 'schedule');
+    setChatFilter(view === 'groups' ? 'groups' : 'direct');
+    setWorkspaceTab(view === 'calls' || view === 'settings' ? view : view === 'meetings' || view === 'schedule' ? 'calendar' : 'chats');
+  }, [request.id]);
   const groupConversations = conversations.filter((conversation) => conversation.conversation_type === 'group');
   const unreadByPersonId = useMemo(() => new Map(
     conversations
@@ -1140,6 +1010,7 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
         setShowInbox(false);
         return true;
       }
+      if (hidden) return false;
       if (showDirectory) {
         setShowDirectory(false);
         return true;
@@ -1155,7 +1026,7 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
       return false;
     });
     return () => subscription.remove();
-  }, [callSession, incomingCall, onBack, selectedGroup, selectedPerson, showCreateGroup, showDirectory, showInbox, showMeetingForm]);
+  }, [callSession, hidden, incomingCall, onBack, selectedGroup, selectedPerson, showCreateGroup, showDirectory, showInbox, showMeetingForm]);
 
   useEffect(() => {
     loadPeople();
@@ -1336,7 +1207,9 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
       if (callError instanceof ApiError && callError.code === 'switch_cancelled') dismissedCallIds.current.add(callId);
       else await endCall(activeToken, callId, 'failed').catch(() => {});
       setIncomingCall(null);
-      setError(callError instanceof ApiError ? callError.message : 'The call could not be answered.');
+      const message = callError instanceof ApiError ? callError.message : 'The call could not be answered.';
+      if (hidden) setCallNotice(message);
+      else setError(message);
     } finally {
       setAnsweringCallId(null);
       setCallBusy(false);
@@ -1418,6 +1291,13 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
       }} onBack={() => setShowInbox(false)} />;
   }
 
+  if (hidden) {
+    return callNotice ? <View style={[styles.callNotice, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      <Text accessibilityRole="alert" style={[styles.flex, { color: theme.text }]}>{callNotice}</Text>
+      <IconButton label="Dismiss" onPress={() => setCallNotice('')} icon={<X size={18} color={theme.muted} />} />
+    </View> : null;
+  }
+
   const visibleConversations = conversations.filter((item) => (chatFilter === 'groups' ? item.conversation_type === 'group' : item.conversation_type === 'direct')
     && [item.title, item.group_name, item.participant_first_name, item.participant_last_name].filter(Boolean)
       .join(' ').toLowerCase().includes(chatQuery.trim().toLowerCase()));
@@ -1428,13 +1308,13 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
 
   function navButton(key: 'chats' | 'people' | 'calendar' | 'calls' | 'settings' | 'admin' | 'logout', compact = false) {
     const active = showDirectory ? key === 'people' : key === workspaceTab;
-    const label = key === 'admin' ? 'Admin' : key === 'logout' ? 'Log out' : key[0].toUpperCase() + key.slice(1);
+    const label = key === 'admin' ? backLabel : key === 'logout' ? 'Log out' : key[0].toUpperCase() + key.slice(1);
     const icon = key === 'chats' ? <MessageCircle size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'people' ? <Users size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'calendar' ? <CalendarDays size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'calls' ? <Phone size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'settings' ? <Settings size={compact ? 21 : 18} color={navColor(active)} />
-      : key === 'admin' ? <ShieldCheck size={compact ? 21 : 18} color={navColor(false)} />
+      : key === 'admin' ? (backLabel === 'Home' ? <House size={compact ? 21 : 18} color={navColor(false)} /> : <ShieldCheck size={compact ? 21 : 18} color={navColor(false)} />)
       : <LogOut size={compact ? 21 : 18} color={navColor(false)} />;
     const action = key === 'chats' || key === 'calendar' || key === 'calls' || key === 'settings' ? () => { setShowDirectory(false); setWorkspaceTab(key); }
       : key === 'people' ? () => { setWorkspaceTab('chats'); setShowDirectory(true); }
@@ -1463,7 +1343,7 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
             <View style={[styles.workspaceBrandMark, { backgroundColor: theme.accent }]}><Text style={[styles.workspaceBrandMarkText, { color: theme.onAccent }]}>{companyInitials(company?.name)}</Text></View>
             <View style={styles.flex}><Text numberOfLines={1} style={[styles.workspaceBrandName, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text><Text style={[styles.workspaceBrandSub, { color: theme.headerMuted }]}>Nexochat workspace</Text></View>
           </Pressable>
-          <View style={styles.workspaceSideNav}>{navButton('chats')}{navButton('people')}{navButton('calendar')}{navButton('calls')}{navButton('settings')}{onBack ? navButton('admin') : null}</View>
+          <View style={styles.workspaceSideNav}>{onBack ? navButton('admin') : null}{navButton('chats')}{navButton('people')}{navButton('calendar')}{navButton('calls')}{navButton('settings')}</View>
           <View style={styles.workspaceSideFooter}>{navButton('logout')}</View>
         </View>
       ) : null}
@@ -1603,12 +1483,12 @@ function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingD
               </>
             ) : (
               <SettingsPanel token={token} user={currentUser} company={company} ringtone={ringtone} uploadingPhoto={uploadingPhoto}
-                onChangeProfilePhoto={changeProfilePhoto} onRingtoneChange={changeRingtone} onManageUsers={onManageUsers} onOpenStudio={onOpenStudio} onLogout={onLogout}
+                onChangeProfilePhoto={changeProfilePhoto} onRingtoneChange={changeRingtone} onManageUsers={onManageUsers} onLogout={onLogout}
                 onPhotoRemoved={() => setCurrentUser((user) => user ? { ...user, profile_photo_url: null } : user)} />
             )}
           </View>
         </ScrollView>
-        {!isDesktopWorkspace ? <View style={[styles.workspaceBottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 8) }]}>{navButton('chats', true)}{navButton('people', true)}{navButton('calendar', true)}{navButton('calls', true)}{navButton('settings', true)}</View> : null}
+        {!isDesktopWorkspace ? <View style={[styles.workspaceBottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 8) }]}>{onBack ? navButton('admin', true) : null}{navButton('chats', true)}{navButton('people', true)}{navButton('calendar', true)}{navButton('calls', true)}{navButton('settings', true)}</View> : null}
       </View>
     </View>
   );
@@ -1660,7 +1540,7 @@ function CreateGroupScreen({ token, people, onCreated, onBack, onLogout }: { tok
       </ScreenHeader>
       <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled">
         <View style={styles.formInner}>
-          <Field label="Group name" value={name} onChangeText={setName} icon={<Users size={18} color="#6E5058" />} />
+          <Field label="Group name" value={name} onChangeText={setName} icon={<Users size={18} color="#475569" />} />
           <Text style={styles.inputLabel}>Description (optional)</Text>
           <TextInput accessibilityLabel="Group description" value={description} onChangeText={setDescription} placeholder="What is this group for?" placeholderTextColor="#89939d" multiline maxLength={500} style={styles.descriptionInput} />
           <Text style={styles.inputLabel}>Members · {memberIds.length} selected</Text>
@@ -1737,25 +1617,11 @@ function IncomingCallScreen({ token, call, callerPhotoUrl, busy, preserveAudioSe
   );
 }
 
-function SettingsPanel({ token, user, company, ringtone, uploadingPhoto, onChangeProfilePhoto, onRingtoneChange, onManageUsers, onOpenStudio, onLogout, onPhotoRemoved }: {
+function SettingsPanel({ token, user, company, ringtone, uploadingPhoto, onChangeProfilePhoto, onRingtoneChange, onManageUsers, onLogout, onPhotoRemoved }: {
   token: string; user: User | null; company: Company | null; ringtone: RingtoneId; uploadingPhoto: boolean;
   onChangeProfilePhoto: () => Promise<void>; onRingtoneChange: (ringtone: RingtoneId) => void; onManageUsers?: () => void;
-  onOpenStudio?: () => void; onLogout: () => Promise<void>; onPhotoRemoved: () => void;
+  onLogout: () => Promise<void>; onPhotoRemoved: () => void;
 }) {
-  const [studioAccessToken, setStudioAccessToken] = useState<string | null>(null);
-  const showStudioEntry = Boolean(onOpenStudio);
-  useEffect(() => {
-    if (!showStudioEntry) return;
-    let active = true;
-    getStudioAccess(token)
-      .then(async ({ roles, company, canManageMembers }) => {
-        const canOpen = canManageMembers || roles.length > 0
-          || (company.enabled && (await getStudioSocialAccounts(token)).accounts.length > 0);
-        if (active) setStudioAccessToken(canOpen ? token : null);
-      })
-      .catch(() => { if (active) setStudioAccessToken(null); });
-    return () => { active = false; };
-  }, [token, showStudioEntry]);
   const { selection, theme, setTheme } = useTheme();
   const [section, setSection] = useState<'menu' | 'appearance' | 'notifications' | 'ringtones'>('menu');
   const [previewingRingtone, setPreviewingRingtone] = useState<RingtoneId | null>(null);
@@ -1765,7 +1631,7 @@ function SettingsPanel({ token, user, company, ringtone, uploadingPhoto, onChang
   const [photoRemoval, setPhotoRemoval] = useState<'idle' | 'confirm' | 'working'>('idle');
   const [photoError, setPhotoError] = useState('');
   const options: Array<{ id: ThemeId; name: string; description: string; colors: string[] }> = [
-    { id: 'system', name: 'System default', description: 'Follow this device appearance', colors: [themePalettes.midnight.header, themePalettes.midnight.accent, '#FFFFFF'] },
+    { id: 'system', name: 'System default', description: 'Follow this device appearance', colors: [themePalettes.enterprise.header, themePalettes.enterprise.accent, '#FFFFFF'] },
     ...Object.values(themePalettes).map((palette) => ({ id: palette.id, name: palette.name, description: palette.description, colors: [palette.header, palette.accent, palette.surface] })),
   ];
 
@@ -1861,12 +1727,6 @@ function SettingsPanel({ token, user, company, ringtone, uploadingPhoto, onChang
                   <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>User management</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>Assign admins, edit details, or delete users</Text></View>
                   <ChevronRight size={21} color={theme.muted} />
                 </Pressable> : null}
-                {onOpenStudio && studioAccessToken === token ? (
-                  <Pressable accessibilityRole="button" onPress={onOpenStudio} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
-                    <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><FileText size={24} color={theme.accent} /></View>
-                    <Text style={[styles.themeName, { color: theme.text }]}>Social Media Studio</Text>
-                  </Pressable>
-                ) : null}
                 <Pressable accessibilityRole="button" accessibilityLabel="Open appearance settings" onPress={() => setSection('appearance')} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
                   <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Settings size={24} color={theme.accent} /></View>
                   <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>Appearance</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>Theme, colours, and display style</Text></View>
@@ -2124,7 +1984,7 @@ function VoiceMessagePlayer({ token, conversationId, attachment, mine, onSelect 
       style={[styles.voiceMessageCard, mine && styles.voiceMessageCardMine]}
     >
       <View style={[styles.voicePlayButton, mine && styles.voicePlayButtonMine]}>
-        {!source || status.isBuffering ? <ActivityIndicator size="small" color={mine ? '#ffffff' : '#146A5A'} /> : status.playing ? <Pause size={17} color={mine ? '#ffffff' : '#146A5A'} fill={mine ? '#ffffff' : '#146A5A'} /> : <Play size={17} color={mine ? '#ffffff' : '#146A5A'} fill={mine ? '#ffffff' : '#146A5A'} />}
+        {!source || status.isBuffering ? <ActivityIndicator size="small" color={mine ? '#ffffff' : '#2563EB'} /> : status.playing ? <Pause size={17} color={mine ? '#ffffff' : '#2563EB'} fill={mine ? '#ffffff' : '#2563EB'} /> : <Play size={17} color={mine ? '#ffffff' : '#2563EB'} fill={mine ? '#ffffff' : '#2563EB'} />}
       </View>
       <View style={styles.voiceMessageIdentity}>
         <View style={styles.voiceWaveform}>
@@ -2648,7 +2508,7 @@ function DirectChatScreen({ token, person, group, callBusy, conversations, onSel
                       <VoiceMessagePlayer key={attachment.id} token={token} conversationId={conversationId!} attachment={attachment} mine={mine} onSelect={selectionMode ? () => toggleMessageSelection(message.id) : undefined} />
                     ) : (
                       <Pressable key={attachment.id} accessibilityRole="button" accessibilityLabel={selectionMode ? 'Select attachment message' : `Download ${attachment.file_name}`} onPress={selectionMode ? () => toggleMessageSelection(message.id) : () => handleDownload(attachment.id, attachment.file_name)} style={[styles.attachmentCard, mine && styles.attachmentCardMine]}>
-                        {attachment.mime_type?.startsWith('image/') ? <Paperclip size={17} color={mine ? '#ffffff' : '#146A5A'} /> : <FileText size={17} color={mine ? '#ffffff' : '#146A5A'} />}
+                        {attachment.mime_type?.startsWith('image/') ? <Paperclip size={17} color={mine ? '#ffffff' : '#2563EB'} /> : <FileText size={17} color={mine ? '#ffffff' : '#2563EB'} />}
                         <View style={styles.attachmentIdentity}><Text numberOfLines={1} style={[styles.attachmentName, mine && styles.attachmentNameMine]}>{attachment.file_name}</Text><Text style={[styles.attachmentSize, mine && styles.attachmentSizeMine]}>{formatFileSize(Number(attachment.file_size))}</Text></View>
                         <Download size={16} color={mine ? '#ffffff' : '#52616c'} />
                       </Pressable>
@@ -2726,18 +2586,18 @@ function DirectChatScreen({ token, person, group, callBusy, conversations, onSel
 
 function UserListScreen({
   token,
+  embedded,
   onCreate,
-  onOpenCompany,
-  onOpenStudio,
+  onBack,
   onPeople,
   onEdit,
   onSwitchOrganization,
   onLogout,
 }: {
   token: string;
+  embedded: boolean;
   onCreate: () => void;
-  onOpenCompany?: () => void;
-  onOpenStudio: () => void;
+  onBack: () => void;
   onPeople: () => void;
   onEdit: (user: User) => void;
   onSwitchOrganization: () => void;
@@ -2819,25 +2679,7 @@ function UserListScreen({
     }
   }
 
-  return (
-    <View style={[styles.flex, { backgroundColor: theme.page }]}>
-      <ScreenHeader>
-        <View style={styles.headerIdentity}>
-          <View style={styles.smallBrandMark}>
-            <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
-          </View>
-          <View>
-            <Text style={[styles.headerCompany, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text>
-            <Text style={[styles.headerSection, { color: theme.headerMuted }]}>User administration</Text>
-          </View>
-        </View>
-        <View style={styles.headerActions}>
-          <IconButton label="Switch organization" onPress={onSwitchOrganization} icon={<Building2 size={20} color={theme.accent} />} />
-          <IconButton label={darkMode ? 'Use light mode' : 'Use dark mode'} onPress={() => setTheme(darkMode ? 'midnight' : 'dark')} icon={darkMode ? <Sun size={20} color="#ffffff" /> : <Moon size={20} color="#ffffff" />} dark />
-          <IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark />
-        </View>
-      </ScreenHeader>
-      <ScrollView contentContainerStyle={[styles.listPage, { backgroundColor: theme.page }]}>
+  const list = (
         <View style={styles.listInner}>
           <View style={styles.listTitleRow}>
             <View style={styles.flex}>
@@ -2845,20 +2687,10 @@ function UserListScreen({
               <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{visibleUsers.length} of {users.length} accounts in this company</Text>
             </View>
             <View style={styles.titleActions}>
-              {onOpenCompany ? (
-                <Pressable accessibilityRole="button" onPress={onOpenCompany} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}>
-                  <Building2 size={17} color={theme.accent} />
-                  <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>Open company</Text>
-                </Pressable>
-              ) : null}
-              <Pressable accessibilityRole="button" onPress={onOpenStudio} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}>
-                <FileText size={17} color={theme.accent} />
-                <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>Social Media Studio</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={onPeople} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}>
+              {embedded ? null : <Pressable accessibilityRole="button" onPress={onPeople} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}>
                 <MessageCircle size={17} color={theme.accent} />
                 <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>People</Text>
-              </Pressable>
+              </Pressable>}
               <Pressable accessibilityRole="button" onPress={onCreate} style={({ pressed }) => [styles.compactPrimaryButton, { backgroundColor: theme.accent }, pressed && styles.primaryButtonPressed]}>
                 <UserPlus size={17} color={theme.onAccent} />
                 <Text style={[styles.compactPrimaryText, { color: theme.onAccent }]}>Add user</Text>
@@ -2868,21 +2700,21 @@ function UserListScreen({
 
           {error ? <FeedbackMessage type="error" message={error} /> : null}
           <View style={styles.listTitleRow}>
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: managingDepartments }} onPress={() => setManagingDepartments(!managingDepartments)}
+            {embedded ? <View /> : <Pressable accessibilityRole="button" accessibilityState={{ expanded: managingDepartments }} onPress={() => setManagingDepartments(!managingDepartments)}
               style={[styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
               <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>{managingDepartments ? 'Hide departments' : 'Manage departments'}</Text>
-            </Pressable>
+            </Pressable>}
             <Pressable accessibilityRole="button" accessibilityLabel="Refresh users" disabled={refreshing}
               onPress={() => loadUsers(true)} style={({ pressed }) => [styles.refreshButton, pressed && styles.pressed]}>
               {refreshing ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}
               <Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text>
             </Pressable>
           </View>
-          {managingDepartments ? <DepartmentManagement token={token} onChange={() => void loadUsers(true)} /> : null}
+          {managingDepartments && !embedded ? <DepartmentManagement token={token} onChange={() => void loadUsers(true)} /> : null}
           <Field label="Search staff" value={staffQuery} onChangeText={setStaffQuery} placeholder="Name, username, mobile, or job title" />
-          {staffDepartments.length ? <View style={[styles.titleActions, { justifyContent: 'flex-start' }]}>
-            {['', ...staffDepartments].map((name) => <Segment key={name} label={name || 'All departments'}
-              selected={departmentFilter === name} onPress={() => setDepartmentFilter(name)} />)}
+          {staffDepartments.length ? <View style={[styles.titleActions, { justifyContent: 'flex-start', marginBottom: 14 }]}>
+            {['', ...staffDepartments].map((name) => <SoftButton key={name} label={name || 'All departments'} tone={departmentFilter === name ? 'blue' : undefined}
+              onPress={() => setDepartmentFilter(name)} />)}
           </View> : null}
 
           {loading ? (
@@ -2938,6 +2770,29 @@ function UserListScreen({
             </View>
           )}
         </View>
+  );
+  if (embedded) return list;
+  return (
+    <View style={[styles.flex, { backgroundColor: theme.page }]}>
+      <ScreenHeader>
+        <View style={styles.headerIdentity}>
+          <View style={styles.smallBrandMark}>
+            <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
+          </View>
+          <View>
+            <Text style={[styles.headerCompany, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text>
+            <Text style={[styles.headerSection, { color: theme.headerMuted }]}>User administration</Text>
+          </View>
+        </View>
+        <View style={styles.headerActions}>
+          <IconButton label="Back to platform" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark />
+          <IconButton label="Switch organization" onPress={onSwitchOrganization} icon={<Building2 size={20} color={theme.accent} />} />
+          <IconButton label={darkMode ? 'Use light mode' : 'Use dark mode'} onPress={() => setTheme(darkMode ? 'enterprise' : 'dark')} icon={darkMode ? <Sun size={20} color="#ffffff" /> : <Moon size={20} color="#ffffff" />} dark />
+          <IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark />
+        </View>
+      </ScreenHeader>
+      <ScrollView contentContainerStyle={[styles.listPage, { backgroundColor: theme.page }]}>
+        {list}
       </ScrollView>
     </View>
   );
@@ -3074,19 +2929,19 @@ function EditUserScreen({
           <View style={styles.formInner}>
             <View style={styles.titleRow}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>User details</Text><Text style={styles.screenSubtitle}>View and update {fullName}'s account information.</Text></View></View>
             {error ? <FeedbackMessage type="error" message={error} /> : null}
-            {loading ? <ActivityIndicator color="#146A5A" style={styles.listLoader} /> : (
+            {loading ? <ActivityIndicator color="#2563EB" style={styles.listLoader} /> : (
               <>
-                <SectionLabel icon={<Pencil size={17} color="#146A5A" />} label="Employee details" />
+                <SectionLabel icon={<Pencil size={17} color="#2563EB" />} label="Employee details" />
                 <View style={styles.twoColumnRow}>
                   <View style={styles.column}><Field label="First name *" value={form.firstName} onChangeText={(value) => updateField('firstName', value)} error={fieldErrors.firstName} /></View>
                   <View style={styles.column}><Field label="Last name" value={form.lastName} onChangeText={(value) => updateField('lastName', value)} /></View>
                 </View>
                 <View style={styles.twoColumnRow}>
                   <View style={styles.column}><Field label="Employee code" value={form.employeeCode} onChangeText={(value) => updateField('employeeCode', value)} autoCapitalize="characters" /></View>
-                  <View style={styles.column}><Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#6E5058" />} /></View>
+                  <View style={styles.column}><Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#475569" />} /></View>
                 </View>
                 {user.mobile_number ? (
-                  <Field label="Mobile number with country code *" value={form.mobileNumber} onChangeText={(value) => updateField('mobileNumber', value)} keyboardType="phone-pad" error={fieldErrors.mobileNumber} icon={<Phone size={18} color="#6E5058" />} />
+                  <Field label="Mobile number with country code *" value={form.mobileNumber} onChangeText={(value) => updateField('mobileNumber', value)} keyboardType="phone-pad" error={fieldErrors.mobileNumber} icon={<Phone size={18} color="#475569" />} />
                 ) : (
                   <View style={styles.fieldGroup}><Text style={styles.inputLabel}>Username</Text><View style={styles.readOnlyValue}><Text style={styles.readOnlyValueText}>@{user.username}</Text></View></View>
                 )}
@@ -3094,9 +2949,9 @@ function EditUserScreen({
                   <View style={styles.column}><Field label="Work country code" value={form.countryCode} onChangeText={(value) => updateField('countryCode', value)} placeholder="IN" autoCapitalize="characters" maxLength={2} error={fieldErrors.countryCode} /></View>
                   <View style={styles.column}><Field label="Work timezone" value={form.timezone} onChangeText={(value) => updateField('timezone', value)} placeholder="Asia/Kolkata" autoCapitalize="none" error={fieldErrors.timezone} /></View>
                 </View>
-                <Field label="Email" value={form.email} onChangeText={(value) => updateField('email', value)} keyboardType="email-address" autoCapitalize="none" error={fieldErrors.email} icon={<Mail size={18} color="#6E5058" />} />
+                <Field label="Email" value={form.email} onChangeText={(value) => updateField('email', value)} keyboardType="email-address" autoCapitalize="none" error={fieldErrors.email} icon={<Mail size={18} color="#475569" />} />
 
-                <SectionLabel icon={<ShieldCheck size={17} color="#146A5A" />} label="Access" />
+                <SectionLabel icon={<ShieldCheck size={17} color="#2563EB" />} label="Access" />
                 <Text style={styles.inputLabel}>Role</Text>
                 {user.role === 'super_admin' ? <View style={styles.readOnlyValue}><Text style={styles.readOnlyValueText}>Super admin</Text></View> : (
                   <View style={styles.segmentedControl}>
@@ -3114,7 +2969,7 @@ function EditUserScreen({
 
                 <View style={styles.passwordShortcut}>
                   <View style={styles.flex}><Text style={styles.passwordShortcutTitle}>Account password</Text><Text style={styles.passwordShortcutText}>Set a new password for this user.</Text></View>
-                  <Pressable accessibilityRole="button" onPress={onPassword} style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}><KeyRound size={16} color="#146A5A" /><Text style={styles.secondaryButtonText}>Change password</Text></Pressable>
+                  <Pressable accessibilityRole="button" onPress={onPassword} style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}><KeyRound size={16} color="#2563EB" /><Text style={styles.secondaryButtonText}>Change password</Text></Pressable>
                 </View>
                 {user.status === 'active' && user.role !== 'super_admin' ? <StudioMemberAccess token={token} userId={user.id} /> : null}
                 {canChangeStatus ? <View style={styles.passwordShortcut}>
@@ -3188,10 +3043,9 @@ function ChangePasswordScreen({ token, user, onBack, onDone, onLogout }: { token
   );
 }
 
-function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
+function CreateCompanyScreen({ token, onCreated, onLogout }: {
   token: string;
   onCreated: () => void;
-  onBack: () => void;
   onLogout: () => Promise<void>;
 }) {
   const { theme } = useTheme();
@@ -3217,7 +3071,7 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
       ? /^\d{6,14}$/.test(admin.mobileNumber.replace(/\D/g, '').replace(/^0+/, ''))
       : /^[A-Za-z0-9._-]{3,50}$/.test(admin.username.trim());
     if (!form.name.trim() || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(form.slug.trim()) || !form.timezone.trim() || !admin.firstName.trim() || !validIdentity || admin.password.length < 8) {
-      setError('Complete the company, first admin login, and temporary password fields. The slug must use lowercase letters, numbers, or hyphens.');
+      setError('Complete the organization, administrator sign-in, and temporary password fields. The organization code must use lowercase letters, numbers, or hyphens.');
       return;
     }
     setSubmitting(true);
@@ -3230,33 +3084,27 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
       onCreated();
     } catch (createError) {
       if (createError instanceof ApiError && createError.status === 401) await onLogout();
-      else setError(createError instanceof ApiError ? createError.message : 'The company could not be opened.');
+      else setError(createError instanceof ApiError ? createError.message : 'The organization could not be created.');
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <View style={styles.flex}>
-      <ScreenHeader>
-        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><Building2 size={20} color="#202830" /></View><View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Nexochat</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Company administration</Text></View></View>
-        <View style={styles.headerActions}><IconButton label="Back to users" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark /><IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark /></View>
-      </ScreenHeader>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled"><View style={styles.formInner}>
-          <View style={styles.titleRow}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Open new company</Text><Text style={styles.screenSubtitle}>Create the company and its first Company Admin in one secure step.</Text></View></View>
+        <View>
+          <Text style={[styles.screenSubtitle, { color: theme.muted, marginBottom: 14 }]}>Create the organization and its first administrator in one step.</Text>
           {error ? <FeedbackMessage type="error" message={error} /> : null}
-          <SectionLabel icon={<Building2 size={17} color="#146A5A" />} label="Company details" />
-          <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Company name *" value={form.name} onChangeText={(name) => { updateCompany('name', name); if (!form.slug) updateCompany('slug', name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }} /></View><View style={styles.column}><Field label="Company slug *" value={form.slug} onChangeText={(value) => updateCompany('slug', value.toLowerCase())} autoCapitalize="none" placeholder="acme-trading" /></View></View>
+          <SectionLabel icon={<Building2 size={17} color="#2563EB" />} label="Organization details" />
+          <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Organization name *" value={form.name} onChangeText={(name) => { updateCompany('name', name); if (!form.slug) updateCompany('slug', name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }} /></View><View style={styles.column}><Field label="Organization code *" value={form.slug} onChangeText={(value) => updateCompany('slug', value.toLowerCase())} autoCapitalize="none" placeholder="acme-trading" /></View></View>
           <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Country" value={form.country} onChangeText={(value) => updateCompany('country', value)} /></View><View style={styles.column}><Field label="Timezone *" value={form.timezone} onChangeText={(value) => updateCompany('timezone', value)} autoCapitalize="none" placeholder="Asia/Riyadh" /></View></View>
           <Field label="Initial departments (comma separated)" value={departmentText} onChangeText={setDepartmentText} placeholder="Management, Sales, Operations" />
 
-          <SectionLabel icon={<ShieldCheck size={17} color="#146A5A" />} label="First Company Admin" />
+          <SectionLabel icon={<ShieldCheck size={17} color="#2563EB" />} label="First administrator" />
           <View style={styles.twoColumnRow}><View style={styles.column}><Field label="First name *" value={form.admin.firstName} onChangeText={(value) => updateAdmin('firstName', value)} /></View><View style={styles.column}><Field label="Last name" value={form.admin.lastName} onChangeText={(value) => updateAdmin('lastName', value)} /></View></View>
           <Text style={styles.inputLabel}>Admin login method</Text>
           <View style={styles.segmentedControl}><Segment label="Mobile number" selected={form.admin.loginMethod === 'mobile'} onPress={() => setForm({ ...form, admin: { ...form.admin, loginMethod: 'mobile', username: '' } })} /><Segment label="Username" selected={form.admin.loginMethod === 'username'} onPress={() => setForm({ ...form, admin: { ...form.admin, loginMethod: 'username', mobileNumber: '' } })} /></View>
-          {form.admin.loginMethod === 'mobile' ? <PhoneIdentityField label="Admin mobile number *" dialCode={form.admin.dialCode} onDialCodeChange={(value) => updateAdmin('dialCode', value)} value={form.admin.mobileNumber} onChangeText={(value) => updateAdmin('mobileNumber', value)} /> : <Field label="Admin username *" value={form.admin.username} onChangeText={(value) => updateAdmin('username', value)} autoCapitalize="none" icon={<Users size={18} color="#6E5058" />} />}
-          <Field label="Admin email" value={form.admin.email} onChangeText={(value) => updateAdmin('email', value)} keyboardType="email-address" autoCapitalize="none" icon={<Mail size={18} color="#6E5058" />} />
+          {form.admin.loginMethod === 'mobile' ? <PhoneIdentityField label="Admin mobile number *" dialCode={form.admin.dialCode} onDialCodeChange={(value) => updateAdmin('dialCode', value)} value={form.admin.mobileNumber} onChangeText={(value) => updateAdmin('mobileNumber', value)} /> : <Field label="Admin username *" value={form.admin.username} onChangeText={(value) => updateAdmin('username', value)} autoCapitalize="none" icon={<Users size={18} color="#475569" />} />}
+          <Field label="Admin email" value={form.admin.email} onChangeText={(value) => updateAdmin('email', value)} keyboardType="email-address" autoCapitalize="none" icon={<Mail size={18} color="#475569" />} />
           <Field label="Temporary password *" value={form.admin.password} onChangeText={(value) => updateAdmin('password', value)} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color="#4d5964" /> : <Eye size={19} color="#4d5964" />} />} />
           <View style={styles.passwordShortcut}>
             <View style={styles.flex}>
@@ -3267,9 +3115,7 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
               onValueChange={(studioEnabled) => setForm((current) => ({ ...current, studioEnabled }))} />
           </View>
           <View style={styles.footerActions}><PrimaryButton label="Create organization" loading={submitting} onPress={handleCreateCompany} icon={<Building2 size={19} color="#ffffff" />} /></View>
-        </View></ScrollView>
-      </KeyboardAvoidingView>
-    </View>
+        </View>
   );
 }
 
@@ -3403,7 +3249,7 @@ function CreateUserScreen({
             {success ? <FeedbackMessage type="success" message={success} /> : null}
             {error ? <FeedbackMessage type="error" message={error} /> : null}
 
-            <SectionLabel icon={<UserPlus size={17} color="#146A5A" />} label="Employee details" />
+            <SectionLabel icon={<UserPlus size={17} color="#2563EB" />} label="Employee details" />
             <View style={styles.twoColumnRow}>
               <View style={styles.column}>
                 <Field label="First name *" value={form.firstName} onChangeText={(value) => updateField('firstName', value)} error={fieldErrors.firstName} />
@@ -3417,7 +3263,7 @@ function CreateUserScreen({
                 <Field label="Employee code" value={form.employeeCode} onChangeText={(value) => updateField('employeeCode', value)} autoCapitalize="characters" />
               </View>
               <View style={styles.column}>
-                <Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#6E5058" />} />
+                <Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#475569" />} />
               </View>
             </View>
             <Text style={styles.inputLabel}>Login method</Text>
@@ -3441,7 +3287,7 @@ function CreateUserScreen({
                 onChangeText={(value) => updateField('username', value)}
                 autoCapitalize="none"
                 error={fieldErrors.username}
-                icon={<Users size={18} color="#6E5058" />}
+                icon={<Users size={18} color="#475569" />}
               />
             )}
             <View style={styles.twoColumnRow}>
@@ -3474,10 +3320,10 @@ function CreateUserScreen({
               keyboardType="email-address"
               autoCapitalize="none"
               error={fieldErrors.email}
-              icon={<Mail size={18} color="#6E5058" />}
+              icon={<Mail size={18} color="#475569" />}
             />
 
-            <SectionLabel icon={<ShieldCheck size={17} color="#146A5A" />} label="Access" />
+            <SectionLabel icon={<ShieldCheck size={17} color="#2563EB" />} label="Access" />
             <Text style={styles.inputLabel}>Role</Text>
             <View style={styles.segmentedControl}>
               <Segment label="User" selected={form.role === 'user'} onPress={() => setForm({ ...form, role: 'user' })} />
@@ -3486,7 +3332,7 @@ function CreateUserScreen({
 
             <Text style={styles.inputLabel}>Departments</Text>
             {loadingDepartments ? (
-              <ActivityIndicator color="#146A5A" style={styles.departmentLoader} />
+              <ActivityIndicator color="#2563EB" style={styles.departmentLoader} />
             ) : (
               <View style={styles.departmentGrid}>
                 {departments.map((department) => {
@@ -3702,7 +3548,7 @@ function FeedbackMessage({ type, message }: { type: 'success' | 'error'; message
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#FDF6E8' },
+  safeArea: { flex: 1, backgroundColor: '#F8FAFC' },
   flex: { flex: 1 },
   centered: { alignItems: 'center', justifyContent: 'center' },
   incomingCallPage: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 24, paddingTop: 50, paddingBottom: 30, overflow: 'hidden' },
@@ -3716,7 +3562,6 @@ const styles = StyleSheet.create({
   incomingCallRingMiddle: { width: 168, height: 168, borderRadius: 84, borderColor: 'rgba(224, 255, 252, 0.42)' },
   incomingCallRingInner: { width: 140, height: 140, borderRadius: 70, borderWidth: 2, borderColor: 'rgba(224, 255, 252, 0.52)' },
   incomingCallAvatar: { width: 124, height: 124, borderRadius: 62, alignItems: 'center', justifyContent: 'center', borderWidth: 4, overflow: 'hidden' },
-  incomingCallOnlineDot: { position: 'absolute', right: 40, bottom: 53, width: 28, height: 28, borderRadius: 14, backgroundColor: '#20d875', borderWidth: 5, borderColor: '#061314' },
   incomingCallCompany: { fontSize: 11, fontWeight: '600', marginTop: 10, letterSpacing: 0.8, textTransform: 'uppercase' },
   incomingCallName: { fontFamily: CLASSIC_FONT, fontSize: 23, lineHeight: 29, fontWeight: '500', marginTop: 6, textAlign: 'center', width: '100%' },
   incomingCallType: { fontSize: 13, lineHeight: 18, marginTop: 5, textAlign: 'center', width: '100%' },
@@ -3731,72 +3576,44 @@ const styles = StyleSheet.create({
   answerCallButton: { backgroundColor: '#16d65b' },
   incomingCallActionLabel: { fontSize: 12, fontWeight: '500', marginTop: 9 },
   loadingSpinner: { marginTop: 20 },
-  loginPage: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 22, paddingVertical: 40 },
-  loginPageWide: { paddingHorizontal: 0, paddingVertical: 0, minHeight: '100%' },
-  loginInner: { width: '100%', maxWidth: 440, alignSelf: 'center' },
-  loginHero: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 8, marginBottom: 22 },
-  loginPanel: { borderRadius: 24, paddingHorizontal: 22, paddingVertical: 28, shadowColor: '#000000', shadowOpacity: 0.16, shadowRadius: 24, shadowOffset: { width: 0, height: 12 }, elevation: 8 },
-  loginPanelWide: { width: '100%', maxWidth: 430, borderRadius: 18, paddingHorizontal: 34, paddingVertical: 36, shadowOpacity: 0.08 },
-  loginSplitShell: { flex: 1, minHeight: '100%', flexDirection: 'row', backgroundColor: '#FFFAF1' },
-  loginStoryPanel: { width: '46%', minHeight: '100%', paddingHorizontal: 58, paddingTop: 54, paddingBottom: 42, justifyContent: 'space-between' },
-  loginStoryBrand: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  loginStoryCompany: { fontSize: 20, fontWeight: '800' },
-  loginStoryCopy: { width: '100%', maxWidth: 510 },
-  loginStoryTitle: { fontSize: 46, lineHeight: 53, fontWeight: '800', letterSpacing: -1.2 },
-  loginStoryText: { maxWidth: 450, fontSize: 17, lineHeight: 27, marginTop: 20 },
-  loginTrustPill: { alignSelf: 'flex-start', minHeight: 42, borderRadius: 21, paddingHorizontal: 17, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  loginTrustDot: { width: 9, height: 9, borderRadius: 5 },
-  loginTrustText: { fontSize: 13, fontWeight: '700' },
-  loginFormStage: { flex: 1, minHeight: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 50, paddingVertical: 46 },
-  loginBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 48 },
-  brandMark: { width: 54, height: 54, borderRadius: 8, backgroundColor: '#146A5A', alignItems: 'center', justifyContent: 'center' },
+  brandMark: { width: 54, height: 54, borderRadius: 8, backgroundColor: '#2563EB', alignItems: 'center', justifyContent: 'center' },
   brandMarkText: { color: '#ffffff', fontSize: 20, fontWeight: '800', letterSpacing: 0 },
-  companyName: { color: '#2C1820', fontSize: 17, fontWeight: '700', letterSpacing: 0 },
-  productLabel: { color: '#6E5058', fontSize: 13, marginTop: 3, letterSpacing: 0 },
-  companyCodeHelp: { color: '#6E5058', fontSize: 12, lineHeight: 18, marginTop: -8, marginBottom: 18 },
-  loginHeading: { marginBottom: 26 },
-  screenTitle: { color: '#2C1820', fontSize: 25, lineHeight: 31, fontWeight: '700', letterSpacing: 0 },
-  screenSubtitle: { color: '#6E5058', fontSize: 14, lineHeight: 20, marginTop: 5, letterSpacing: 0 },
+  screenTitle: { color: '#0F172A', fontSize: 25, lineHeight: 31, fontWeight: '700', letterSpacing: 0 },
+  screenSubtitle: { color: '#475569', fontSize: 14, lineHeight: 20, marginTop: 5, letterSpacing: 0 },
   fieldGroup: { marginBottom: 16 },
   inputLabel: { color: '#35414c', fontSize: 13, lineHeight: 18, fontWeight: '600', marginBottom: 7, letterSpacing: 0 },
-  inputShell: { minHeight: 48, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center' },
+  inputShell: { minHeight: 48, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#FFFFFF', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center' },
   inputShellError: { borderColor: '#b42318' },
-  input: { flex: 1, minWidth: 0, height: 46, color: '#2C1820', fontSize: 15, paddingVertical: 0, letterSpacing: 0 },
+  input: { flex: 1, minWidth: 0, height: 46, color: '#0F172A', fontSize: 15, paddingVertical: 0, letterSpacing: 0 },
   inputWithIcon: { paddingLeft: 10 },
-  companyChoiceList: { gap: 10, marginBottom: 18 },
-  companyChoiceCard: { minHeight: 68, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
-  companyChoiceIcon: { width: 40, height: 40, borderRadius: 8, backgroundColor: '#eef8f4', alignItems: 'center', justifyContent: 'center' },
-  companyChoiceInitials: { color: '#146A5A', fontSize: 14, fontWeight: '800' },
-  companyChoiceName: { color: '#2C1820', fontSize: 15, fontWeight: '700' },
-  companyChoiceRole: { color: '#6E5058', fontSize: 12, marginTop: 3 },
-  companyChoiceArrow: { color: '#146A5A', fontSize: 28, lineHeight: 30 },
   companySwitchCard: { padding: 18, gap: 14 },
   backToLoginButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
-  backToLoginText: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
-  phoneInputRow: { minHeight: 48, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', flexDirection: 'row', alignItems: 'center' },
-  dialCodeButton: { minHeight: 46, minWidth: 88, borderRightWidth: 1, borderRightColor: '#E2C9C5', paddingHorizontal: 12, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center' },
-  dialCodeText: { color: '#2C1820', fontSize: 15, fontWeight: '700' },
-  dialCodeChevron: { color: '#6E5058', fontSize: 9 },
-  phoneNumberInput: { flex: 1, minWidth: 0, height: 46, color: '#2C1820', fontSize: 15, paddingHorizontal: 13, paddingVertical: 0 },
-  dialCodeMenu: { borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', marginTop: 5, overflow: 'hidden' },
-  dialCodeOption: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#F3E7DD' },
-  dialCodeOptionSelected: { backgroundColor: '#eef8f4' },
+  backToLoginText: { color: '#2563EB', fontSize: 13, fontWeight: '700' },
+  phoneInputRow: { minHeight: 48, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center' },
+  dialCodeButton: { minHeight: 46, minWidth: 88, borderRightWidth: 1, borderRightColor: '#E2E8F0', paddingHorizontal: 12, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center' },
+  dialCodeText: { color: '#0F172A', fontSize: 15, fontWeight: '700' },
+  dialCodeChevron: { color: '#475569', fontSize: 9 },
+  phoneNumberInput: { flex: 1, minWidth: 0, height: 46, color: '#0F172A', fontSize: 15, paddingHorizontal: 13, paddingVertical: 0 },
+  dialCodeMenu: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#FFFFFF', marginTop: 5, overflow: 'hidden' },
+  dialCodeOption: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   dialCodeCountry: { color: '#35414c', fontSize: 13 },
-  dialCodeOptionCode: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
+  dialCodeOptionCode: { color: '#2563EB', fontSize: 13, fontWeight: '700' },
   fieldError: { color: '#b42318', fontSize: 12, marginTop: 5, letterSpacing: 0 },
   iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   iconButtonDark: { borderWidth: 1, borderColor: '#57616a', borderRadius: 7 },
   pressed: { opacity: 0.65 },
-  primaryButton: { minHeight: 50, borderRadius: 7, backgroundColor: '#146A5A', flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
-  primaryButtonPressed: { backgroundColor: '#0e654b' },
+  primaryButton: { minHeight: 50, borderRadius: 7, backgroundColor: '#2563EB', flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  primaryButtonPressed: { backgroundColor: '#1D4ED8' },
   primaryButtonText: { color: '#ffffff', fontSize: 15, fontWeight: '700', letterSpacing: 0 },
   disabled: { opacity: 0.65 },
   feedback: { borderLeftWidth: 4, borderRadius: 5, paddingHorizontal: 13, paddingVertical: 11, marginBottom: 18 },
-  feedbackSuccess: { backgroundColor: '#e9f7f0', borderLeftColor: '#146A5A' },
+  feedbackSuccess: { backgroundColor: '#e9f7f0', borderLeftColor: '#2563EB' },
   feedbackError: { backgroundColor: '#fff0ee', borderLeftColor: '#b42318' },
   feedbackText: { fontSize: 13, lineHeight: 19, fontWeight: '500', letterSpacing: 0 },
   feedbackTextSuccess: { color: '#095b40' },
   feedbackTextError: { color: '#912018' },
+  callLayer: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'box-none' },
+  callNotice: { position: 'absolute', left: 16, right: 16, bottom: 84, maxWidth: 480, borderWidth: 1, borderRadius: 12, paddingLeft: 16, padding: 8, flexDirection: 'row', alignItems: 'center' },
   workspaceShell: { flex: 1, flexDirection: 'row' },
   workspaceMain: { flex: 1, minWidth: 0 },
   workspaceSidebar: { width: 232, paddingHorizontal: 14, paddingBottom: 18 },
@@ -3822,8 +3639,6 @@ const styles = StyleSheet.create({
   workspaceBottomNav: { position: 'absolute', left: 0, right: 0, bottom: 0, minHeight: 68, borderTopWidth: 1, flexDirection: 'row', paddingTop: 7, paddingHorizontal: 4 },
   workspaceBottomItem: { flex: 1, minHeight: 54, borderTopWidth: 2, borderTopColor: 'transparent', alignItems: 'center', justifyContent: 'center', gap: 3 },
   workspaceBottomLabel: { fontSize: 10, fontWeight: '700' },
-  workspaceNavBadge: { position: 'absolute', top: -8, right: -12, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
-  workspaceNavBadgeText: { color: '#ffffff', fontSize: 8, fontWeight: '900' },
   workspaceSectionHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 14, marginBottom: 20 },
   meetingFormCard: { borderWidth: 1, borderRadius: 16, padding: 18, marginBottom: 18 },
   meetingFormTitle: { fontSize: 18, fontWeight: '800', marginBottom: 18 },
@@ -3862,24 +3677,24 @@ const styles = StyleSheet.create({
   notificationButtonWrap: { position: 'relative' },
   notificationBadge: { position: 'absolute', top: -5, right: -5, minWidth: 19, height: 19, borderRadius: 10, backgroundColor: '#d13c32', borderWidth: 2, borderColor: '#202830', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   notificationBadgeText: { color: '#ffffff', fontSize: 9, fontWeight: '800' },
-  smallBrandMark: { width: 38, height: 38, borderRadius: 7, backgroundColor: '#E9D7D9', alignItems: 'center', justifyContent: 'center' },
-  smallBrandMarkText: { color: '#681A33', fontSize: 14, fontWeight: '800', letterSpacing: 0 },
+  smallBrandMark: { width: 38, height: 38, borderRadius: 7, backgroundColor: '#EFF6FF', alignItems: 'center', justifyContent: 'center' },
+  smallBrandMarkText: { color: '#0F172A', fontSize: 14, fontWeight: '800', letterSpacing: 0 },
   headerCompany: { color: '#ffffff', fontSize: 14, fontWeight: '700', letterSpacing: 0 },
   headerSection: { color: '#b8c1c8', fontSize: 11, marginTop: 2, letterSpacing: 0 },
   listPage: { paddingHorizontal: 18, paddingTop: 24, paddingBottom: 44 },
   listInner: { width: '100%', maxWidth: 720, alignSelf: 'center' },
   listTitleRow: { alignItems: 'stretch', gap: 12, marginBottom: 18 },
   titleActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-start', gap: 8 },
-  compactPrimaryButton: { minHeight: 42, borderRadius: 7, backgroundColor: '#146A5A', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
+  compactPrimaryButton: { minHeight: 42, borderRadius: 7, backgroundColor: '#2563EB', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
   compactPrimaryText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
-  compactSecondaryButton: { minHeight: 42, borderWidth: 1, borderColor: '#9bcbb7', borderRadius: 7, backgroundColor: '#eef8f4', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
-  compactSecondaryText: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
+  compactSecondaryButton: { minHeight: 42, borderWidth: 1, borderColor: '#9bcbb7', borderRadius: 7, backgroundColor: '#EFF6FF', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
+  compactSecondaryText: { color: '#2563EB', fontSize: 13, fontWeight: '700' },
   refreshButton: { alignSelf: 'flex-end', minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 9, marginBottom: 12 },
-  refreshText: { color: '#146A5A', fontSize: 13, fontWeight: '600' },
+  refreshText: { color: '#2563EB', fontSize: 13, fontWeight: '600' },
   listLoader: { marginVertical: 50 },
-  emptyState: { alignItems: 'center', borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', paddingHorizontal: 24, paddingVertical: 42 },
-  emptyTitle: { color: '#681A33', fontSize: 16, fontWeight: '700', marginTop: 12 },
-  emptyText: { color: '#6E5058', fontSize: 13, textAlign: 'center', marginTop: 5 },
+  emptyState: { alignItems: 'center', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, backgroundColor: '#FFFFFF', paddingHorizontal: 24, paddingVertical: 42 },
+  emptyTitle: { color: '#0F172A', fontSize: 16, fontWeight: '700', marginTop: 12 },
+  emptyText: { color: '#475569', fontSize: 13, textAlign: 'center', marginTop: 5 },
   userList: { gap: 12 },
   settingsTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 13, marginBottom: 24 },
   settingsBackButton: { alignSelf: 'flex-start', minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 12 },
@@ -3897,75 +3712,63 @@ const styles = StyleSheet.create({
   ringtonePlayIcon: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   themeRadio: { width: 24, height: 24, borderRadius: 12, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   settingsNote: { fontSize: 12, lineHeight: 18, marginTop: 20, paddingHorizontal: 4 },
-  groupSection: { marginBottom: 18 },
-  groupList: { gap: 9 },
-  groupCard: { minHeight: 66, borderWidth: 1, borderColor: '#b8ddcd', borderRadius: 16, backgroundColor: '#f0f9f5', paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11 },
   groupMemberList: { gap: 9, marginBottom: 20 },
-  groupMemberCard: { minHeight: 66, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11 },
-  groupMemberCardSelected: { borderColor: '#146A5A', backgroundColor: '#eef8f4' },
+  groupMemberCard: { minHeight: 66, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, backgroundColor: '#FFFFFF', paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  groupMemberCardSelected: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
   memberCheck: { width: 23, height: 23, borderWidth: 1, borderColor: '#aab3ba', borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  memberCheckSelected: { borderColor: '#146A5A', backgroundColor: '#146A5A' },
-  descriptionInput: { minHeight: 92, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', color: '#2C1820', fontSize: 15, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 12, marginBottom: 18, textAlignVertical: 'top' },
-  userCard: { borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 16, backgroundColor: '#FFFAF1', padding: 15 },
-  inboxCard: { minHeight: 68, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 16, backgroundColor: '#FFFAF1', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
-  inboxCardUnread: { borderColor: '#9bcbb7', backgroundColor: '#f0f9f5' },
-  inboxPreview: { color: '#6E5058', fontSize: 12, marginTop: 4 },
+  memberCheckSelected: { borderColor: '#2563EB', backgroundColor: '#2563EB' },
+  descriptionInput: { minHeight: 92, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#FFFFFF', color: '#0F172A', fontSize: 15, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 12, marginBottom: 18, textAlignVertical: 'top' },
+  userCard: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 16, backgroundColor: '#FFFFFF', padding: 15 },
+  inboxCard: { minHeight: 68, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 16, backgroundColor: '#FFFFFF', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  inboxPreview: { color: '#475569', fontSize: 12, marginTop: 4 },
   inboxMeta: { alignItems: 'flex-end', gap: 7 },
   inboxTime: { color: '#89939d', fontSize: 9 },
-  inboxUnreadBadge: { minWidth: 21, height: 21, borderRadius: 11, backgroundColor: '#146A5A', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  inboxUnreadBadge: { minWidth: 21, height: 21, borderRadius: 11, backgroundColor: '#2563EB', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
   inboxUnreadText: { color: '#ffffff', fontSize: 10, fontWeight: '800' },
   userCardTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   userAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#e2f1eb', alignItems: 'center', justifyContent: 'center' },
-  userAvatarText: { color: '#146A5A', fontSize: 13, fontWeight: '800' },
+  userAvatarText: { color: '#2563EB', fontSize: 13, fontWeight: '800' },
   userIdentity: { flex: 1, minWidth: 0 },
   userNameRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
   userName: { color: '#1e2a33', fontSize: 15, fontWeight: '700' },
   userUnreadCount: { fontSize: 15, fontWeight: '800' },
   userNameOnline: { color: '#169b62' },
-  userMeta: { color: '#6E5058', fontSize: 12, marginTop: 3 },
+  userMeta: { color: '#475569', fontSize: 12, marginTop: 3 },
   presenceOnlineText: { color: '#169b62' },
   statusBadge: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5 },
   statusBadgeActive: { backgroundColor: '#e7f6ef' },
   statusBadgeInactive: { backgroundColor: '#fcebea' },
   statusText: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
-  statusTextActive: { color: '#146A5A' },
+  statusTextActive: { color: '#2563EB' },
   statusTextInactive: { color: '#a32d25' },
-  userDetails: { borderTopWidth: 1, borderTopColor: '#F3E7DD', marginTop: 13, paddingTop: 11, gap: 5 },
+  userDetails: { borderTopWidth: 1, borderTopColor: '#F1F5F9', marginTop: 13, paddingTop: 11, gap: 5 },
   userDetailText: { color: '#5d6973', fontSize: 12 },
   statusAction: { alignSelf: 'flex-end', minHeight: 36, borderRadius: 6, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 11, marginTop: 12 },
   cardActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
   editAction: { borderColor: '#bfd3dc', backgroundColor: '#f1f7f9' },
   editActionText: { color: '#315f75', fontSize: 12, fontWeight: '700' },
   statusActionSuspend: { borderColor: '#edc1bd', backgroundColor: '#fff5f4' },
-  statusActionActivate: { borderColor: '#b8ddcd', backgroundColor: '#eef8f4' },
   statusActionText: { fontSize: 12, fontWeight: '700' },
   statusActionTextSuspend: { color: '#a32d25' },
-  statusActionTextActivate: { color: '#146A5A' },
   deleteUserConfirmation: { borderWidth: 1, borderRadius: 12, padding: 12, marginTop: 12, gap: 10 },
   deleteUserTitle: { fontSize: 13, fontWeight: '800' },
   deleteUserText: { fontSize: 11, lineHeight: 16, marginTop: 3 },
   deleteUserActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 },
-  chatComingSoon: { borderColor: '#d4dbe0', backgroundColor: '#f7f9fa' },
-  chatComingSoonText: { color: '#6E5058', fontSize: 12, fontWeight: '700' },
-  chatAction: { borderColor: '#9bcbb7', backgroundColor: '#eef8f4' },
-  chatActionText: { color: '#146A5A', fontSize: 12, fontWeight: '700' },
   chatHeaderAvatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#e2f1eb', alignItems: 'center', justifyContent: 'center' },
-  chatPresenceCard: { backgroundColor: '#FFFAF1', borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5 },
-  chatReceiverName: { color: '#111111' },
+  chatPresenceCard: { backgroundColor: '#FFFFFF', borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5 },
   chatReceiverNameOnline: { color: '#169b62' },
-  chatPresenceText: { color: '#4f5962' },
-  chatFeedback: { paddingHorizontal: 16, paddingTop: 14, backgroundColor: '#FDF6E8' },
-  chatContent: { flex: 1, position: 'relative', backgroundColor: '#FDF6E8' },
+  chatFeedback: { paddingHorizontal: 16, paddingTop: 14, backgroundColor: '#F8FAFC' },
+  chatContent: { flex: 1, position: 'relative', backgroundColor: '#F8FAFC' },
   messageScroller: { flex: 1 },
-  messageList: { flexGrow: 1, paddingHorizontal: 16, paddingTop: 18, paddingBottom: 12, backgroundColor: '#FDF6E8' },
+  messageList: { flexGrow: 1, paddingHorizontal: 16, paddingTop: 18, paddingBottom: 12, backgroundColor: '#F8FAFC' },
   emptyMessageList: { justifyContent: 'center' },
   emptyChat: { alignItems: 'center', alignSelf: 'center', maxWidth: 300, padding: 24 },
   messageRow: { width: '100%', marginBottom: 9 },
   messageRowMine: { alignItems: 'flex-end' },
   messageRowTheirs: { alignItems: 'flex-start' },
   messageBubble: { maxWidth: '82%', borderRadius: 14, paddingHorizontal: 13, paddingTop: 9, paddingBottom: 7 },
-  messageBubbleMine: { backgroundColor: '#146A5A', borderBottomRightRadius: 4 },
-  messageBubbleTheirs: { backgroundColor: '#FFFAF1', borderWidth: 1, borderColor: '#E2C9C5', borderBottomLeftRadius: 4 },
+  messageBubbleMine: { backgroundColor: '#2563EB', borderBottomRightRadius: 4 },
+  messageBubbleTheirs: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderBottomLeftRadius: 4 },
   messageBubbleSelected: { borderWidth: 3, borderColor: '#f0b429', transform: [{ scale: 0.98 }] },
   messageSelectionToolbar: { minHeight: 52, borderBottomWidth: 1, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   messageSelectionAction: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
@@ -3975,14 +3778,13 @@ const styles = StyleSheet.create({
   forwardModalHeader: { minHeight: 66, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center' },
   forwardModalTitle: { fontSize: 18, fontWeight: '800' },
   forwardModalSubtitle: { fontSize: 11, marginTop: 2 },
-  forwardTargetList: { borderTopWidth: 1, borderTopColor: '#E2C9C5' },
+  forwardTargetList: { borderTopWidth: 1, borderTopColor: '#E2E8F0' },
   forwardTarget: { minHeight: 62, paddingHorizontal: 14, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   forwardTargetName: { flex: 1, fontSize: 14, fontWeight: '700' },
   forwardEmpty: { padding: 24, textAlign: 'center', fontSize: 13 },
   forwardedLabel: { fontSize: 10, fontStyle: 'italic', fontWeight: '700', marginBottom: 3 },
-  messageSender: { color: '#146A5A', fontSize: 11, fontWeight: '800', marginBottom: 4 },
-  messageText: { color: '#2C1820', fontSize: 15, lineHeight: 21 },
-  messageTextMine: { color: '#ffffff' },
+  messageSender: { color: '#2563EB', fontSize: 11, fontWeight: '800', marginBottom: 4 },
+  messageText: { color: '#0F172A', fontSize: 15, lineHeight: 21 },
   messageMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 4 },
   messageTime: { color: '#7b8791', fontSize: 9, textAlign: 'right' },
   messageTimeMine: { color: '#cce8dd' },
@@ -3992,59 +3794,59 @@ const styles = StyleSheet.create({
   attachmentCard: { minWidth: 210, maxWidth: 300, borderWidth: 1, borderColor: '#cfe0d9', borderRadius: 9, backgroundColor: '#f4faf7', paddingHorizontal: 10, paddingVertical: 9, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 9 },
   attachmentCardMine: { borderColor: '#62a991', backgroundColor: '#0f6b50' },
   attachmentIdentity: { flex: 1, minWidth: 0 },
-  attachmentName: { color: '#2C1820', fontSize: 12, fontWeight: '700' },
+  attachmentName: { color: '#0F172A', fontSize: 12, fontWeight: '700' },
   attachmentNameMine: { color: '#ffffff' },
   attachmentSize: { color: '#71808a', fontSize: 9, marginTop: 3 },
   attachmentSizeMine: { color: '#cce8dd' },
   voiceMessageCard: { minWidth: 235, maxWidth: 310, borderWidth: 1, borderColor: '#cfe0d9', borderRadius: 12, backgroundColor: '#f4faf7', paddingHorizontal: 10, paddingVertical: 9, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 9 },
   voiceMessageCardMine: { borderColor: '#62a991', backgroundColor: '#0f6b50' },
-  voicePlayButton: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: '#9bcbb7', backgroundColor: '#FFFAF1', alignItems: 'center', justifyContent: 'center' },
-  voicePlayButtonMine: { borderColor: '#8dc8b4', backgroundColor: '#146A5A' },
+  voicePlayButton: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: '#9bcbb7', backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  voicePlayButtonMine: { borderColor: '#8dc8b4', backgroundColor: '#2563EB' },
   voiceMessageIdentity: { flex: 1, minWidth: 0 },
   voiceWaveform: { height: 25, flexDirection: 'row', alignItems: 'center', gap: 3 },
   voiceWaveBar: { width: 3, borderRadius: 2, backgroundColor: '#5ba98d' },
   voiceWaveBarMine: { backgroundColor: '#bde5d6' },
   voiceDuration: { color: '#61717c', fontSize: 9, marginTop: 2 },
   voiceDurationMine: { color: '#cce8dd' },
-  chatRefresh: { minHeight: 32, paddingHorizontal: 16, backgroundColor: '#FDF6E8', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
-  chatComposerArea: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#FFFAF1', paddingBottom: Platform.OS === 'android' ? 34 : 0 },
-  composer: { minHeight: 66, borderTopWidth: 1, borderTopColor: '#E2C9C5', backgroundColor: '#FFFAF1', paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'flex-end', gap: 9 },
-  composerInput: { flex: 1, maxHeight: 110, minHeight: 46, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 22, color: '#2C1820', fontSize: 15, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10 },
+  chatRefresh: { minHeight: 32, paddingHorizontal: 16, backgroundColor: '#F8FAFC', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
+  chatComposerArea: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#FFFFFF', paddingBottom: Platform.OS === 'android' ? 34 : 0 },
+  composer: { minHeight: 66, borderTopWidth: 1, borderTopColor: '#E2E8F0', backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'flex-end', gap: 9 },
+  composerInput: { flex: 1, maxHeight: 110, minHeight: 46, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 22, color: '#0F172A', fontSize: 15, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10 },
   recordingStatus: { flex: 1, minHeight: 46, borderWidth: 1, borderColor: '#efc4c0', borderRadius: 22, backgroundColor: '#fff5f4', paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 10 },
   recordingDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#c73c33' },
   recordingTitle: { color: '#7f2620', fontSize: 13, fontWeight: '700' },
   recordingHint: { color: '#9c5b56', fontSize: 9, marginTop: 2 },
-  attachButton: { width: 42, height: 46, borderRadius: 21, borderWidth: 1, borderColor: '#b8ddcd', backgroundColor: '#eef8f4', alignItems: 'center', justifyContent: 'center' },
-  sendButton: { width: 46, height: 46, borderRadius: 23, backgroundColor: '#146A5A', alignItems: 'center', justifyContent: 'center' },
+  attachButton: { width: 42, height: 46, borderRadius: 21, borderWidth: 1, borderColor: '#b8ddcd', backgroundColor: '#EFF6FF', alignItems: 'center', justifyContent: 'center' },
+  sendButton: { width: 46, height: 46, borderRadius: 23, backgroundColor: '#2563EB', alignItems: 'center', justifyContent: 'center' },
   recordingStopButton: { backgroundColor: '#b83229' },
   formPage: { paddingHorizontal: 18, paddingTop: 24, paddingBottom: 44 },
   formInner: { width: '100%', maxWidth: 620, alignSelf: 'center' },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 24 },
-  sectionLabel: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#E2C9C5', paddingBottom: 9, marginTop: 8, marginBottom: 17 },
-  sectionLabelText: { color: '#681A33', fontSize: 14, fontWeight: '700', letterSpacing: 0 },
+  sectionLabel: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', paddingBottom: 9, marginTop: 8, marginBottom: 17 },
+  sectionLabelText: { color: '#0F172A', fontSize: 14, fontWeight: '700', letterSpacing: 0 },
   twoColumnRow: { flexDirection: Platform.OS === 'web' ? 'row' : 'column', gap: Platform.OS === 'web' ? 12 : 0 },
   column: { flex: 1, minWidth: 0 },
-  segmentedControl: { height: 44, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#F3E7DD', padding: 3, flexDirection: 'row', marginBottom: 18 },
+  segmentedControl: { height: 44, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#F1F5F9', padding: 3, flexDirection: 'row', marginBottom: 18 },
   segment: { flex: 1, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
-  segmentSelected: { backgroundColor: '#FFFAF1', borderWidth: 1, borderColor: '#E2C9C5' },
+  segmentSelected: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
   segmentText: { color: '#68737d', fontSize: 13, fontWeight: '600', letterSpacing: 0 },
-  segmentTextSelected: { color: '#146A5A' },
+  segmentTextSelected: { color: '#2563EB' },
   departmentLoader: { marginVertical: 18 },
   departmentGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginBottom: 20 },
-  departmentOption: { width: '48%', minHeight: 46, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 9 },
-  departmentOptionSelected: { borderColor: '#146A5A', backgroundColor: '#eef8f4' },
+  departmentOption: { width: '48%', minHeight: 46, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#FFFFFF', paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  departmentOptionSelected: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
   checkbox: { width: 20, height: 20, borderWidth: 1, borderColor: '#aab3ba', borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
-  checkboxSelected: { borderColor: '#146A5A', backgroundColor: '#146A5A' },
+  checkboxSelected: { borderColor: '#2563EB', backgroundColor: '#2563EB' },
   departmentText: { flex: 1, color: '#3c4852', fontSize: 13, fontWeight: '500', letterSpacing: 0 },
   departmentTextSelected: { color: '#095b40', fontWeight: '700' },
-  readOnlyValue: { minHeight: 44, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FDF6E8', justifyContent: 'center', paddingHorizontal: 13, marginBottom: 18 },
+  readOnlyValue: { minHeight: 44, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 7, backgroundColor: '#F8FAFC', justifyContent: 'center', paddingHorizontal: 13, marginBottom: 18 },
   readOnlyValueText: { color: '#4c5963', fontSize: 13, fontWeight: '600' },
-  passwordShortcut: { borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', padding: 14, flexDirection: Platform.OS === 'web' ? 'row' : 'column', alignItems: Platform.OS === 'web' ? 'center' : 'stretch', gap: 12, marginTop: 4, marginBottom: 16 },
-  passwordShortcutTitle: { color: '#681A33', fontSize: 14, fontWeight: '700' },
-  passwordShortcutText: { color: '#6E5058', fontSize: 12, marginTop: 4 },
-  secondaryButton: { minHeight: 40, borderWidth: 1, borderColor: '#9bcbb7', borderRadius: 7, backgroundColor: '#eef8f4', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  secondaryButtonText: { color: '#146A5A', fontSize: 12, fontWeight: '700' },
+  passwordShortcut: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, backgroundColor: '#FFFFFF', padding: 14, flexDirection: Platform.OS === 'web' ? 'row' : 'column', alignItems: Platform.OS === 'web' ? 'center' : 'stretch', gap: 12, marginTop: 4, marginBottom: 16 },
+  passwordShortcutTitle: { color: '#0F172A', fontSize: 14, fontWeight: '700' },
+  passwordShortcutText: { color: '#475569', fontSize: 12, marginTop: 4 },
+  secondaryButton: { minHeight: 40, borderWidth: 1, borderColor: '#9bcbb7', borderRadius: 7, backgroundColor: '#EFF6FF', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  secondaryButtonText: { color: '#2563EB', fontSize: 12, fontWeight: '700' },
   passwordForm: { width: '100%', maxWidth: 500, alignSelf: 'center' },
-  passwordHint: { color: '#6E5058', fontSize: 12, lineHeight: 18, marginTop: -4, marginBottom: 16 },
+  passwordHint: { color: '#475569', fontSize: 12, lineHeight: 18, marginTop: -4, marginBottom: 16 },
   footerActions: { marginTop: 8 },
 });
