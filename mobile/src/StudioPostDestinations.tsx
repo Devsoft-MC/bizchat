@@ -307,7 +307,7 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
       <Text style={[styles.title, { color: theme.headerText }]}>{item.display_name} · {labels[item.status]}</Text>
       <Text style={{ color: theme.muted }}>{studioPlatformLabels[item.platform]} · @{item.handle} · {item.media_name}</Text>
-      <Text selectable style={{ color: theme.text }}>{item.caption || 'No caption'}</Text>
+      <Text selectable style={{ color: theme.text, textAlign: item.caption_align }}>{item.caption || 'No caption'}</Text>
       {item.review_note ? <Text selectable style={{ color: theme.muted }}>Review note: {item.review_note}</Text> : null}
       {item.scheduled_at ? <Text style={{ color: theme.muted }}>Planned for {dateFormat.format(new Date(item.scheduled_at))}</Text> : null}
       {item.published_at ? <Text style={{ color: theme.muted }}>Recorded on {dateFormat.format(new Date(item.published_at))}</Text> : null}
@@ -341,7 +341,7 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
             value={input} onChangeText={setInput} editable={!busy} multiline={form === 'caption' || form === 'note'}
             maxLength={form === 'caption' ? 2200 : form === 'note' ? 1000 : form === 'schedule' ? 16 : 2048}
             autoCapitalize={form === 'link' || form === 'schedule' ? 'none' : 'sentences'}
-            style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+            style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }, form === 'caption' && { textAlign: item.caption_align }]} />
           <View style={styles.actions}>
             {action('Save', () => form === 'schedule' ? saveSchedule() : apply(form === 'caption' ? { action: 'edit', caption: input }
               : form === 'note' ? { action: 'request_changes', note: input }

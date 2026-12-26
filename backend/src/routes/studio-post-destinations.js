@@ -74,7 +74,7 @@ export function addStudioPostDestinationRoutes(router, db) {
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
       `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url,
-              d.scheduled_at, d.published_at, p.caption AS source_caption, p.created_by,
+              d.scheduled_at, d.published_at, p.caption AS source_caption, p.caption_align, p.created_by,
               d.updated_at,
               ($3::boolean OR EXISTS (
                 SELECT 1 FROM studio_social_account_roles reviewer

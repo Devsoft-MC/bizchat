@@ -308,7 +308,9 @@ export type StudioAccess = {
     translationProviders: Record<StudioTranslationProvider, boolean> | null;
 };
 
+export type CaptionAlign = 'left' | 'center' | 'right' | 'justify';
 export type StudioPost = {
+  caption_align?: CaptionAlign;
   id: string;
   created_by: string | null;
   caption: string;
@@ -321,6 +323,7 @@ export type StudioPost = {
 };
 
 export type StudioPostDestination = {
+  caption_align?: CaptionAlign;
   id: string;
   post_id: string;
   account_id: string;
@@ -396,13 +399,14 @@ export function getStudioPosts(token: string, before?: StudioPost) {
   return apiRequest<{ posts: StudioPost[]; hasMore: boolean }>(`/studio/posts${query}`, {}, token);
 }
 
-export async function saveStudioPost(token: string, caption: string, file?: File, id?: string, destinationBatch?: {
+export async function saveStudioPost(token: string, caption: string, align: CaptionAlign, file?: File, id?: string, destinationBatch?: {
   destinations: { accountId: string; caption: string }[];
   submit: boolean;
   version?: string;
 }) {
   const body = new FormData();
   body.append('caption', caption);
+  body.append('captionAlign', align);
   if (file) body.append('media', file, file.name);
   if (destinationBatch) body.append('destinationBatch', JSON.stringify(destinationBatch));
   const response = await fetch(`${API_URL}/studio/posts${id ? `/${id}` : ''}`, {

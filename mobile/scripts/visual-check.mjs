@@ -238,6 +238,12 @@ try {
     await decline.click();
     await decline.waitFor({ state: 'detached' });
     if (await draft.inputValue() !== 'Half-written caption') throw new Error('The call discarded the post being written');
+    for (const [label, value] of [['Centre', 'center'], ['Align right', 'right'], ['Justify', 'justify'], ['Align left', 'left'], ['Centre', 'center']]) {
+      await page.getByRole('radio', { name: label, exact: true }).click();
+      const applied = await draft.evaluate((element) => getComputedStyle(element).textAlign);
+      if (applied !== value) throw new Error(`${label} set the caption to ${applied}`);
+    }
+    await page.screenshot({ path: `/tmp/nexochat-editor-${page.viewportSize().width}.png` });
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Studio Home creation and Team shortcuts passed.');
   } else if (mockCompanySwitch) {

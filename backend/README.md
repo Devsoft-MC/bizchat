@@ -108,7 +108,7 @@ taken from the signed JWT and is never accepted from client request data.
 
 ## Studio workflow verification
 
-Apply migrations 007 through 013 before deploying the Studio backend to an existing database.
+Apply migrations 007 through 014 before deploying the Studio backend to an existing database.
 Approved destinations can be scheduled, rescheduled, or removed from the agenda by an authorized
 publisher. Scheduling sets a planned manual posting time. The publisher posts on the platform
 and records the live HTTPS link in Studio.

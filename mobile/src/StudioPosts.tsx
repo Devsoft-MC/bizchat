@@ -1,10 +1,10 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { createElement, useEffect, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { ArrowLeft, Eye, ImagePlus } from 'lucide-react-native';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, Eye, ImagePlus } from 'lucide-react-native';
 import {
   addStudioPostDestination, getStudioPosts, getStudioSocialAccounts, loadStudioMedia, previewStudioTranslation, reviewStudioPost,
-  saveStudioPost, studioPlatformLabels, submitStudioPost, type StudioPost, type StudioSocialAccount,
+  saveStudioPost, studioPlatformLabels, submitStudioPost, type CaptionAlign, type StudioPost, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 import StudioClipConversion from './StudioClipConversion';
@@ -16,6 +16,10 @@ const mediaKinds = {
   video: { types: ['video/mp4'], hint: 'MP4, up to 25 MB', choose: 'Choose video' },
   any: { types: ['image/jpeg', 'image/png', 'video/mp4'], hint: 'JPEG, PNG or MP4, up to 25 MB', choose: 'Choose photo or video' },
 };
+const alignments: { value: CaptionAlign; label: string; icon: typeof AlignLeft }[] = [
+  { value: 'left', label: 'Align left', icon: AlignLeft }, { value: 'center', label: 'Centre', icon: AlignCenter },
+  { value: 'right', label: 'Align right', icon: AlignRight }, { value: 'justify', label: 'Justify', icon: AlignJustify },
+];
 const statusLabels = { draft: 'Draft', in_review: 'In review', changes_requested: 'Changes requested', approved: 'Approved' };
 
 export default function StudioPosts({ token, userId, companyAdmin, canEdit, canReview, canTranslate, languages, onDestinationAdded, startNew = null, reviewOnly = false }: {
@@ -38,6 +42,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   const [mediaKind, setMediaKind] = useState<StudioMediaKind>(startNew ?? 'any');
   const [file, setFile] = useState<File>();
   const [caption, setCaption] = useState('');
+  const [align, setAlign] = useState<CaptionAlign>('left');
   const [translation, setTranslation] = useState('');
   const [target, setTarget] = useState('en');
   const [preview, setPreview] = useState<string | null>(null);
@@ -116,6 +121,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
     setEditing(post);
     setMediaKind('any');
     setCaption(post && post !== 'new' ? post.caption : '');
+    setAlign((post && post !== 'new' && post.caption_align) || 'left');
     setFile(undefined);
     setTranslation('');
     setError('');
@@ -173,7 +179,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
           destinations: selectedAccounts.map((accountId) => ({ accountId, caption: customCaptions[accountId] ?? caption })),
           submit, version: draft?.cursor_time,
         } : undefined;
-        const { post } = await saveStudioPost(token, caption, file, draft?.id, destinationBatch);
+        const { post } = await saveStudioPost(token, caption, align, file, draft?.id, destinationBatch);
         updatePost(post);
         edit(null);
         if (destinationBatch) onDestinationAdded();
@@ -189,7 +195,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
         {file ? <SelectedStudioMedia key={`${file.name}:${file.lastModified}:${file.size}`} file={file} />
           : draft ? <StudioMedia key={draft.cursor_time} token={token} post={draft} />
             : <View style={[styles.previewPlaceholder, { backgroundColor: theme.surfaceAlt }]}><ImagePlus color={theme.muted} size={28} /><Text style={{ color: theme.muted }}>Choose media to preview it.</Text></View>}
-        {editorCaption ? <Text selectable style={[styles.previewCaption, { color: theme.text }]}>{editorCaption}</Text> : null}
+        {editorCaption ? <Text selectable style={[styles.previewCaption, { color: theme.text, textAlign: align }]}>{editorCaption}</Text> : null}
       </View>
     );
     return (
@@ -260,8 +266,16 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                 <Text style={{ color: theme.text }}>{captionLabel}</Text>
                 <Text style={{ color: theme.muted }}>{editorCaption.length} / 2,200</Text>
               </View>
+              <View accessibilityRole="radiogroup" accessibilityLabel="Caption alignment" style={styles.actions}>
+                {alignments.map(({ value, label, icon: Icon }) => <Pressable key={value} accessibilityRole="radio" accessibilityLabel={label} aria-checked={align === value}
+                  accessibilityState={{ checked: align === value }} disabled={pending} onPress={() => setAlign(value)}
+                  style={[styles.iconButton, styles.alignButton, { borderColor: align === value ? theme.accent : theme.border, backgroundColor: align === value ? theme.surfaceAlt : theme.surface }]}>
+                  <Icon size={18} color={align === value ? theme.accent : theme.text} />
+                </Pressable>)}
+              </View>
               <TextInput accessibilityLabel={captionLabel} placeholder="Write a caption" placeholderTextColor={theme.muted}
-                value={editorCaption} multiline maxLength={2200} editable={!pending} onChangeText={changeCaption} style={inputStyle} />
+                value={editorCaption} multiline maxLength={2200} editable={!pending} onChangeText={changeCaption} style={[inputStyle, { textAlign: align }]} />
+              {align !== 'left' ? <Text style={{ color: theme.muted }}>Alignment shows inside NexoChat only. Instagram, YouTube, and other platforms display captions as plain, left-aligned text.</Text> : null}
               {canTranslate ? <StudioLanguages options={languages} value={target} disabled={pending} onChange={(value) => { setTarget(value); setTranslation(''); }} /> : null}
               {canTranslate && editorCaption.trim() ? action(`Translate caption to ${targetName}`, () => void run(async () => {
                 const { results } = await previewStudioTranslation(token, editorCaption, target);
@@ -304,7 +318,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
         return (
           <View key={post.id} style={card}>
             <Text style={[styles.title, { color: theme.text }]}>{post.media_name} · {post.destination_mode ? 'Source for destination versions' : statusLabels[post.status]}</Text>
-            {post.caption ? <Text selectable style={{ color: theme.text }}>{post.caption}</Text> : null}
+            {post.caption ? <Text selectable style={{ color: theme.text, textAlign: post.caption_align }}>{post.caption}</Text> : null}
             {post.review_note ? <Text selectable style={{ color: theme.muted }}>Review note: {post.review_note}</Text> : null}
             {preview === post.id ? <StudioMedia key={post.cursor_time} token={token} post={post} /> : null}
             <View style={styles.actions}>
@@ -406,6 +420,7 @@ const styles = StyleSheet.create({
   editorHeading: { flex: 1, gap: 3 },
   editorTitle: { fontSize: 21, fontWeight: '700' },
   iconButton: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  alignButton: { borderWidth: 1, borderRadius: 8 },
   editorColumns: { flexDirection: 'row', gap: 18, alignItems: 'flex-start' },
   editorFields: { flex: 3, minWidth: 0 },
   previewColumn: { flex: 2, minWidth: 0 },

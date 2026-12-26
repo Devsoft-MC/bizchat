@@ -6,7 +6,10 @@ import { validate } from '../middleware/validate.js';
 
 const maxMediaBytes = 25 * 1024 * 1024;
 const parseUpload = express.raw({ type: 'multipart/form-data', limit: maxMediaBytes + 160 * 1024, inflate: false });
-const captionInput = z.object({ caption: z.string().trim().max(2200) });
+const captionInput = z.object({
+  caption: z.string().trim().max(2200),
+  align: z.enum(['left', 'center', 'right', 'justify']).nullable()
+});
 const postParams = z.object({ postId: z.string().uuid() });
 const cursorInput = z.object({ before: z.string().datetime({ offset: true }).optional(), beforeId: z.string().uuid().optional() })
   .refine(({ before, beforeId }) => Boolean(before) === Boolean(beforeId), 'Both pagination fields are required');
@@ -23,7 +26,7 @@ const reviewInput = z.discriminatedUnion('decision', [
   z.object({ decision: z.literal('approved'), version: postVersion }),
   z.object({ decision: z.literal('changes_requested'), version: postVersion, note: z.string().trim().min(1).max(1000) })
 ]);
-const fields = `id, created_by, caption, media_name, media_type, status, review_note, destination_mode,
+const fields = `id, created_by, caption, caption_align, media_name, media_type, status, review_note, destination_mode,
   created_at, updated_at, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time`;
 
 function requireStudioRole(...roles) {
@@ -58,8 +61,8 @@ async function readDraftUpload(request, { fileRequired }) {
   } catch {
     throw new AppError(400, 'invalid_upload', 'Choose a file to upload with your caption');
   }
-  const parsed = captionInput.safeParse({ caption: form.get('caption') });
-  if (!parsed.success) throw new AppError(400, 'invalid_caption', 'Caption must be 2,200 characters or fewer');
+  const parsed = captionInput.safeParse({ caption: form.get('caption'), align: form.get('captionAlign') });
+  if (!parsed.success) throw new AppError(400, 'invalid_caption', 'Caption must be 2,200 characters or fewer, with a valid alignment');
   let batch;
   if (form.has('destinationBatch')) {
     try {
@@ -72,7 +75,7 @@ async function readDraftUpload(request, { fileRequired }) {
     }
   }
   const files = form.getAll('media');
-  if (files.length === 0 && !fileRequired) return { caption: parsed.data.caption, batch };
+  if (files.length === 0 && !fileRequired) return { ...parsed.data, batch };
   const file = files[0];
   if (files.length !== 1 || !file || typeof file === 'string' || !file.size) {
     throw new AppError(400, 'invalid_upload', 'Choose one JPEG photo, PNG photo, or MP4 video');
@@ -82,26 +85,26 @@ async function readDraftUpload(request, { fileRequired }) {
   const type = mediaType(bytes);
   if (!type) throw new AppError(400, 'invalid_media', 'Choose a JPEG photo, PNG photo, or MP4 video');
   const name = file.name.split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 180) || 'Studio media';
-  return { caption: parsed.data.caption, bytes, type, name, batch };
+  return { ...parsed.data, bytes, type, name, batch };
 }
 
 async function saveWithDestinations(db, request, upload) {
-  const { caption, bytes, type, name, batch } = upload;
+  const { caption, align, bytes, type, name, batch } = upload;
   const id = request.params.postId;
   const eligible = '(SELECT count(*) FROM targets) = jsonb_array_length($7::jsonb)';
   const source = id
-    ? `UPDATE studio_posts SET caption = $3, media = COALESCE($4::bytea, media), media_type = COALESCE($5, media_type),
+    ? `UPDATE studio_posts SET caption = $3, caption_align = COALESCE($10, caption_align), media = COALESCE($4::bytea, media), media_type = COALESCE($5, media_type),
          media_name = COALESCE($6, media_name), destination_mode = true, status = 'draft',
          review_note = NULL, reviewed_by = NULL, updated_at = clock_timestamp()
-       WHERE company_id = $1 AND id = $10 AND (created_by = $2 OR $9::boolean) AND NOT destination_mode
-         AND status IN ('draft', 'changes_requested') AND updated_at = $11::timestamptz AND ${eligible}
+       WHERE company_id = $1 AND id = $11 AND (created_by = $2 OR $9::boolean) AND NOT destination_mode
+         AND status IN ('draft', 'changes_requested') AND updated_at = $12::timestamptz AND ${eligible}
        RETURNING ${fields}`
-    : `INSERT INTO studio_posts (company_id, created_by, caption, media, media_type, media_name, destination_mode)
-       SELECT $1, $2, $3, $4, $5, $6, true WHERE ${eligible}
+    : `INSERT INTO studio_posts (company_id, created_by, caption, media, media_type, media_name, destination_mode, caption_align)
+       SELECT $1, $2, $3, $4, $5, $6, true, COALESCE($10, 'left') WHERE ${eligible}
        RETURNING ${fields}`;
   const params = [
     request.studio.id, request.auth.sub, caption, bytes ?? null, type ?? null, name ?? null,
-    JSON.stringify(batch.destinations), batch.submit ? 'in_review' : 'draft', request.studio.role === 'company_admin',
+    JSON.stringify(batch.destinations), batch.submit ? 'in_review' : 'draft', request.studio.role === 'company_admin', align,
   ];
   if (id) params.push(id, batch.version);
   const { rows: [result] } = await db.query(
@@ -152,11 +155,11 @@ export function addStudioPostRoutes(router, db) {
   router.post('/posts', canEdit, receiveUpload, asyncHandler(async (request, response) => {
     const upload = await readDraftUpload(request, { fileRequired: true });
     if (upload.batch) return response.status(201).json({ post: await saveWithDestinations(db, request, upload) });
-    const { caption, bytes, type, name } = upload;
+    const { caption, align, bytes, type, name } = upload;
     const { rows: [post] } = await db.query(
-      `INSERT INTO studio_posts (company_id, created_by, caption, media, media_type, media_name)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${fields}`,
-      [request.studio.id, request.auth.sub, caption, bytes, type, name]
+      `INSERT INTO studio_posts (company_id, created_by, caption, media, media_type, media_name, caption_align)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, 'left')) RETURNING ${fields}`,
+      [request.studio.id, request.auth.sub, caption, bytes, type, name, align]
     );
     response.status(201).json({ post });
   }));
@@ -191,11 +194,11 @@ export function addStudioPostRoutes(router, db) {
   router.put('/posts/:postId', canEdit, postId, receiveUpload, asyncHandler(async (request, response) => {
     const upload = await readDraftUpload(request, { fileRequired: false });
     if (upload.batch) return response.json({ post: await saveWithDestinations(db, request, upload) });
-    const { caption, bytes, type, name } = upload;
+    const { caption, align, bytes, type, name } = upload;
     await transition(request, response,
       `caption = $5, media = COALESCE($6::bytea, media), media_type = COALESCE($7, media_type),
-       media_name = COALESCE($8, media_name), updated_at = clock_timestamp()`, {
-        condition: editable, params: [request.auth.sub, request.studio.role === 'company_admin', caption, bytes ?? null, type ?? null, name ?? null]
+       media_name = COALESCE($8, media_name), caption_align = COALESCE($9, caption_align), updated_at = clock_timestamp()`, {
+        condition: editable, params: [request.auth.sub, request.studio.role === 'company_admin', caption, bytes ?? null, type ?? null, name ?? null, align]
       });
   }));
 

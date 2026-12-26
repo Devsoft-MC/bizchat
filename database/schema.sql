@@ -476,7 +476,8 @@ CREATE TABLE studio_posts (
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'in_review', 'changes_requested', 'approved')),
   review_note TEXT CHECK (char_length(review_note) <= 1000),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  caption_align TEXT NOT NULL DEFAULT 'left' CHECK (caption_align IN ('left', 'center', 'right', 'justify'))
 );
 
 CREATE INDEX idx_studio_posts_company_updated ON studio_posts (company_id, updated_at DESC, id DESC);

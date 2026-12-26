@@ -98,4 +98,5 @@ psql -h localhost -p 5432 -d bizchat_local -f database/migrations/010_studio_pos
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/011_studio_manual_schedule.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/012_meeting_join_url.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/013_verified_account_links.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/014_studio_caption_alignment.sql
 ```

@@ -142,6 +142,21 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
     .filter(({ post_id }) => post_id === multi.id);
   assert.ok(scheduled.every((item) => item.status === 'approved' && item.scheduled_at === scheduledAt && item.version === 3));
   const { body: { post: sharedDraft } } = await upload(clip).expect(201);
+  assert.equal(sharedDraft.caption_align, 'left');
+  await upload(clip).field('captionAlign', 'diagonal').expect(400);
+  const { body: { post: aligned } } = await upload(clip).field('captionAlign', 'justify').expect(201);
+  assert.equal(aligned.caption_align, 'justify');
+  const realign = (align) => {
+    const update = api(editor, 'put', `/posts/${aligned.id}`).field('caption', 'Aligned copy');
+    return (align ? update.field('captionAlign', align) : update).expect(200);
+  };
+  assert.equal((await realign('center')).body.post.caption_align, 'center');
+  const { body: { post: kept } } = await realign();
+  assert.equal(kept.caption_align, 'center', 'older apps do not send an alignment and must not reset it');
+  await api(editor, 'put', `/posts/${aligned.id}`).field('caption', 'Aligned copy').field('captionAlign', 'right')
+    .field('destinationBatch', JSON.stringify({ ...batch, submit: false, destinations: [batch.destinations[0]], version: kept.cursor_time })).expect(200);
+  const alignedVersion = (await api(editor, 'get', '/post-destinations').expect(200)).body.destinations.find(({ post_id }) => post_id === aligned.id);
+  assert.equal(alignedVersion.caption_align, 'right');
   const adapt = (version) => api(editor, 'put', `/posts/${sharedDraft.id}`).field('caption', 'Updated shared copy')
     .field('destinationBatch', JSON.stringify({ ...batch, submit: false, destinations: [batch.destinations[0]], version }));
   await adapt('2020-01-01T00:00:00Z').expect(409);

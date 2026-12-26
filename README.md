@@ -306,7 +306,7 @@ Complete the screen layouts and manual publishing flow first. Live Instagram and
 
 ### Local-to-VPS handoff
 
-Use the local preview for acceptance before updating production. Back up the VPS database and current release, verify its migration history, then apply the missing migrations in order through `013_verified_account_links.sql`. Migration 013 pauses push alerts on devices shared by several accounts until the app is next opened on them. Deploy the matching API before the web client and verify health, login, Studio review, manual scheduling, and Team flows. Keep the VPS database, signing keys, push configuration, and Studio provider settings in the server environment. The local demo database and credentials are for the preview only.
+Use the local preview for acceptance before updating production. Back up the VPS database and current release, verify its migration history, then apply the missing migrations in order through `014_studio_caption_alignment.sql`. Migration 013 pauses push alerts on devices shared by several accounts until the app is next opened on them. Deploy the matching API before the web client and verify health, login, Studio review, manual scheduling, and Team flows. Keep the VPS database, signing keys, push configuration, and Studio provider settings in the server environment. The local demo database and credentials are for the preview only.
 
 ## Screen Design Direction — Development Started
 
