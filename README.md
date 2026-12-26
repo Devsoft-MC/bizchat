@@ -4,6 +4,102 @@ Nexochat is a device-first business communication platform for private collabora
 
 > Compatibility note: existing technical identifiers such as `bizchatdb`, `bizchat-api`, `/bizchat/api`, `com.devsoftmc.bizchat`, Firebase project IDs, repository paths, and deployment URLs remain unchanged during the rename so current installations and production integrations continue working.
 
+## Current Status and Handoff — 26 December 2026
+
+Read this section first. It is the latest record of the project, and where an older note below disagrees, this section is correct.
+
+### Rules for anyone working on this project
+
+- **The VPS data is final.** Local databases hold dummy data. Send only code and migrations to the VPS, never local data.
+- **Production is the Contabo VPS and Vercel only**, using `chatto.nexovantsolutions.com` (web) and `chatto.api.nexovantsolutions.com` (API, live updates, calls). Do not add any other domain to the project.
+- **Other live sites share the VPS.** Touch only the `bizchat-backend` service, `/opt/bizchat`, `/etc/bizchat`, the `bizchatdb` database, and the `chatto.api` Nginx site.
+- **Do not run `backend/deploy/install-vps.sh` on the live server.** It is for first-time setup and would replace the settings and database password.
+- **Show changes in a local preview and get the owner's approval before releasing.**
+- **Release Android last**, after all other development is finished.
+- **Never commit** `.env` files, keys, passwords, or personal phone numbers. The GitHub repository is currently public.
+
+### What is live
+
+| Part | Status |
+| --- | --- |
+| Web app | Live on Vercel with the new design, Studio, translation, and caption alignment |
+| API | Live on the VPS from commit `d135a61` |
+| Database | Migrations 007 through 014 applied on 26 December |
+| Android | Installed apps still have the old design and cannot show the new company password prompt |
+| Git | Work is on branch `studio-workspace-and-account-security`; `main` is still the July release |
+
+### Completed on 26 December
+
+1. **Studio foundation** (`4d5aaf6`): organization enablement, Editor/Approver roles, drafts, review and approval, social accounts, post destinations, manual scheduling and publishing, caption translation, transcription, and voice tracks.
+2. **Account security** (`94786ec`):
+   - Every request and socket checks that the account and company are still active.
+   - Switching to another company requires that account's password.
+   - Alerts and calls cross companies only between accounts the same person has proven they own (`users.account_link_id`, migration 013). An administrator password reset removes the link.
+   - Signing out stops alerts on that device for every account.
+3. **Server and domain cleanup**: configuration and docs now name only the Contabo VPS and the `chatto` addresses. Added an [Nginx template](backend/deploy/nginx-bizchat.conf.example). The live upload limit is 26 MB, and Web Push keys are configured on the server.
+4. **New design** (`ed54c32`), built from the Google Stitch export:
+   - Sign-in with one field for username or mobile number, and organization selection.
+   - Workspace Home for Studio organizations. Organizations without Studio open in Team chat.
+   - Organization Admin overview and Super Admin console, including suspending and reactivating a customer organization.
+   - Calls ring on every screen, and answering or declining does not lose a post being written.
+   - The blue `enterprise` theme is the default. The previous cream theme is still in Settings.
+   - Mockup claims that are not true today, such as SOC 2, SSO, and end-to-end encryption, were left out on purpose.
+5. **Caption alignment** (`d135a61`, migration 014): left, centre, right, or justify, saved with each post. It shows only inside Nexochat because social platforms display captions as plain text.
+6. **Translation enabled on the live server**: `STUDIO_OPENAI_API_KEY` and `STUDIO_OPENAI_MODEL` are set in `/etc/bizchat/backend.env`. Sarvam is optional and not configured.
+
+### How it was tested
+
+- All 53 backend tests passed on PostgreSQL, and the app typecheck passed.
+- All 22 browser checks passed for the new design. The affected checks were run again for caption alignment.
+- Translation was tested from the live server in Hindi, Tamil, Telugu, and Malayalam. One Malayalam request failed once, then four repeats succeeded; the cause was not found.
+- **Not tested:** screens behind the sign-in on the live site, calls between real devices, Web Push on real phones, and transcription and voice tracks with the live key.
+
+### Where the main code is
+
+| Area | Files |
+| --- | --- |
+| Sign-in and organization selection | `mobile/src/LoginScreen.tsx`, `mobile/src/dial-codes.ts` |
+| Workspace shell and Home | `mobile/src/StudioScreen.tsx`, `mobile/src/StudioHome.tsx` |
+| Admin overview and Super Admin console | `mobile/src/AdminOverview.tsx`, `mobile/src/PlatformConsole.tsx` |
+| Shared design parts and themes | `mobile/src/ui.tsx`, `mobile/src/theme.tsx` |
+| Post editor and per-account versions | `mobile/src/StudioPosts.tsx`, `mobile/src/StudioPostDestinations.tsx` |
+| Social accounts | `mobile/src/StudioSocialAccounts.tsx`, `backend/src/routes/studio-social-accounts.js` |
+| Translation and audio | `backend/src/lib/studio-translation.js`, `backend/src/lib/studio-audio.js` |
+| Browser checks | `mobile/scripts/visual-check.mjs` |
+
+### Next: automatic Instagram posting (not started)
+
+Social accounts are only registered by name today. Staff post by hand and save the link; nothing is published automatically.
+
+Agreed direction:
+
+- Start with Instagram through **Instagram Login**, which does not need a linked Facebook Page. The account must be Business or Creator.
+- Nexovant owns one Meta app for Nexochat. Each client keeps ownership of its own Page and Instagram account and approves the connection on Instagram's page. Nexochat never asks for a social media password.
+- Test with Nexovant's own account first. Connecting client accounts requires Meta App Review and Business Verification.
+
+Meta setup: the developer account, a business portfolio, and an app named Nexovant exist. That app currently has the WhatsApp use case and Facebook Login for Business. Meta's docs say an app can use Facebook Login or Instagram Login, but not both, so a separate Nexochat app is recommended. The Instagram use case has not been added.
+
+To build: a Connect Instagram button, encrypted token storage, posting at the scheduled time, retries, failure alerts, and automatic saving of the live link.
+
+Limits from Meta's docs, checked 26 December: images must be JPEG; media must be on a publicly reachable URL while Instagram fetches it; long-lived tokens last 60 days and can be refreshed; Meta's page gives both 50 and 100 posts per 24 hours, so design for 50. The permissions are `instagram_business_basic` and `instagram_business_content_publish`; confirm the exact names in the Meta dashboard.
+
+### Remaining work
+
+1. Automatic posting: Instagram first, then Facebook, YouTube, and the others.
+2. Media Library and editing organization details.
+3. New layouts for Team chat, Users, and the post editor, which have only the new colours so far.
+4. Dependency updates and a supported Node.js version on the VPS.
+5. Make the GitHub repository private and bring `main` up to date.
+6. Testing on real phones, then the Android release.
+
+### Release steps used today
+
+1. Commit, then back up the database, uploads, settings, and code to `/var/backups/bizchat/pre-release-<time>`.
+2. Unpack the new backend beside the live one and start it on a spare port with a read-only database session.
+3. Confirm that nobody is on a call. Apply new migrations after `SET ROLE bizchat_app`.
+4. Swap the folders, move `uploads` across, restart `bizchat-backend`, and check `/api/health/ready`. The previous version stays in `/opt/bizchat/backend-previous-<time>`.
+5. Run `vercel deploy --prod` from `mobile/`, then check the live site.
+
 ## Project Goals
 - Support one-to-one and group messaging for internal business users
 - Support department-level and team-level organization
@@ -114,6 +210,7 @@ Facility and smart office controls should be added only after the core communica
 - Hosting: existing VPS
 
 ## Documentation
+- [Current status and handoff](#current-status-and-handoff--26-december-2026)
 - [52-screen implementation tracker](#52-screen-implementation-tracker)
 - [bizchat-project-decisions.md](bizchat-project-decisions.md)
 - [docs/sdlc.md](docs/sdlc.md)
@@ -138,7 +235,7 @@ Facility and smart office controls should be added only after the core communica
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
 
 ## Current Progress
-- The local Studio preview includes Home, the multi-destination editor, grouped review, the content calendar, and the manual publishing queue. See the [52-screen implementation tracker](#52-screen-implementation-tracker) for what is still pending.
+- Studio is live and includes Home, the multi-destination editor, grouped review, the content calendar, and the manual publishing queue. See the [52-screen implementation tracker](#52-screen-implementation-tracker) for what is still pending.
 - Product branding is Nexochat across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
 - Device-first privacy architecture is approved and documented in [docs/device-first-privacy.md](docs/device-first-privacy.md)
 - Production migration `004_device_first_delivery.sql` is applied, adding empty company-scoped tables for public device key bundles, one-time public prekeys, and temporary opaque encrypted delivery envelopes
@@ -209,7 +306,7 @@ Facility and smart office controls should be added only after the core communica
 - Vercel web and native mobile API requests use the `/api` proxy path, which securely proxies to the VPS API to avoid client-side DNS and cross-origin connectivity problems
 - Sign-in asks for the company code so administrators and users from newly opened companies can access the correct tenant
 - Express trusts the single production Nginx proxy so login rate limiting reads forwarded visitor addresses correctly
-- GitHub source is available at `https://github.com/Devsoft-MC/bizchat` on branch `main`
+- GitHub source is available at `https://github.com/Devsoft-MC/bizchat`; the latest work is on branch `studio-workspace-and-account-security`
 
 ## Local Run
 
@@ -252,34 +349,34 @@ Deferred Apple account and physical-device work:
 
 ## 52-Screen Implementation Tracker
 
-The Stitch export contains 26 desktop/mobile pairs. Each row below covers one desktop screen and one mobile screen. The two interactive prototypes are separate from the 52-screen count.
+The Stitch export contains 26 desktop/mobile pairs. Each row below covers one desktop screen and one mobile screen. The two interactive prototypes and the 10 newer design screens released on 26 December are separate from the 52-screen count.
 
 | Status | Screen count |
 | --- | ---: |
-| Local implementation available, with remaining differences tracked below | 50 |
+| Implemented and live on the web, with remaining differences tracked below | 50 |
 | Awaiting live connector support | 2 |
 
 The audit compares the export with the current source and previously verified preview flows. It does not represent a fresh browser walkthrough of every screen. The design reference is the Stitch export. See also the [design handoff](docs/nexochat-figma-handoff.md).
 
-### Design-based screens available in the local preview
+### Design-based screens
 
 | Pair | Screen | Implemented | Still pending |
 | --- | --- | --- | --- |
 | H01 | Studio Home | Live drafts, review, schedule, and ready-to-publish dashboard. Responsive desktop sidebar and mobile navigation. | Library, publishing alerts, and the remaining layout details. |
-| C02 | Post or Reel editor | Shared media upload, per-account captions, responsive preview, and batch save or submit for review. Caption translation and audio conversion are available when the provider is configured. | Platform-specific fields, Library picker, and remaining design details. |
+| C02 | Post or Reel editor | Shared media upload, per-account captions, responsive preview, and batch save or submit for review. Caption translation and audio conversion are available when the provider is configured. | Platform-specific fields, Library picker, and remaining design details. Caption alignment is implemented. |
 | C06 | Review detail | Grouped destination versions, shared media preview, per-account approval and change requests, and batch approval. | Review checklist, organizer and reviewer detail, and a combined approve-and-schedule action. |
 | P01 | Content Calendar | Agenda, week, and month views, date navigation, account and scheduled/published filters, and destination details in the organization time zone. | Draft and review items without planning dates, platform failures, and remaining design details. |
 | U01 | Publish queue and history | Grouped ready, scheduled, and manually published destinations, with account filtering and per-destination details. | Automatic outcomes, failure alerts, and remaining layout details. |
 | U02 | Schedule or publish | Schedule one or several approved destinations for manual posting with a shared time. Individual rescheduling and cancellation are available. | Automatic publishing, publish-now, and per-account timing within a single batch. |
 | U04 | Publish manually | Guided per-destination flow to download approved media, copy the caption, and record the live link. | Platform-specific export packages and recovery from a failed automatic upload. |
 
-### Account, administration, and Team screens in the local preview
+### Account, administration, and Team screens
 
 | Pair | Screen | Implemented | Still pending |
 | --- | --- | --- | --- |
 | A01 | Sign-in states | Username and mobile sign-in, loading, errors, and administrator-assisted password recovery instructions. | Self-service password recovery and remaining styling differences. |
 | A02 | Organization chooser and switcher | Password-matched workspace cards and signed-in switching with reauthentication. | Per-workspace activity counts and remaining layout differences. |
-| O01 | Nexovant organizations | Searchable Super Admin console, Studio status filters, staff counts, and Studio enablement. | Licensing and an audit log UI. |
+| O01 | Nexovant organizations | Searchable Super Admin console, Studio status filters, staff counts, Studio enablement, and suspending or reactivating a customer organization. | Licensing and an audit log UI. |
 | O02 | Create organization and first admin | One form provisions the organization, first admin, departments, and Studio access. | Administrator supplies the temporary password. Automatic password generation is pending in the form. |
 | O03 | Users and departments | Staff search, department filters, department creation and editing, and user assignments. | Remaining exported layout differences. |
 | O04 | User details and permissions | Profile, status, department, Studio role, and per-account permissions in user details. Password reset is linked from the screen. | Remaining exported layout differences. |
@@ -319,7 +416,7 @@ Use the local preview for acceptance before updating production. Back up the VPS
 - People and group cards use the same direct interaction: tapping the name or anywhere on the card opens the conversation, with no separate Message button
 - Signed-in users can tap their own DP in the People header to upload a JPG, PNG, or WebP profile photo up to 3 MB; the photo appears in People, notifications, group member selection, user administration, and direct-chat headers, with initials as the fallback
 - Theme selection is device-persisted, applies immediately, and includes System default plus all five approved palettes
-- Default palette: **Midnight Blue** with deep navy `#0D1B2A`, electric blue `#1E90FF`, and white text
+- Default palette since 26 December 2026: the blue `enterprise` theme in `mobile/src/theme.tsx`, which replaces the original **Midnight Blue** default
 - Other palettes retained for comparison:
   - **Forest Dark:** deep green `#0D2818`, emerald `#00C853`, soft white text
   - **Royal Purple:** rich dark purple `#1A0533`, vibrant violet `#7C3AED`, lavender text
@@ -341,12 +438,11 @@ Use the local preview for acceptance before updating production. Back up the VPS
 
 Implementation order when work resumes: build the Settings section menu, complete Account and connect Appearance, add server-backed Notification preferences, add backend-enforced Privacy preferences, then implement Language/RTL. Verify each item on Vercel before Android and iPhone device testing. Appearance and language may begin as device preferences; account, notification, and privacy settings must remain server-backed for multi-device consistency.
 
-## Tomorrow Start Point
-- Install `DevChat-1.5.6-full-screen-permission.apk` on the physical Android devices and verify full-screen permission, locked-screen ringing, photo upload, theme persistence, and existing messaging/calling behavior
-- Verify token registration plus background message and incoming-call delivery on two signed-in Android devices
-- Resume the deferred iOS Apple signing/APNs/physical-device checklist above after paid Apple Developer enrollment is active
-- Add backend integration tests using a disposable PostgreSQL test database
-- Continue with department update APIs after the mobile flow is verified
+## Device Testing Still Open
+For what to build next, see [Current Status and Handoff](#current-status-and-handoff--26-december-2026). These device checks remain from July and belong with the final Android and iOS work:
+- On physical Android devices, verify full-screen permission, locked-screen ringing, photo upload, theme persistence, messaging, and calling
+- Verify background message and incoming-call delivery on two signed-in Android devices
+- Resume the iOS Apple signing, APNs, and physical-device checklist after paid Apple Developer enrollment
 
 ## Audio and Video Calling Progress
 
