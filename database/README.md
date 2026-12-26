@@ -57,11 +57,11 @@ VPS production:    bizchatdb
 
 Develop and test locally first. Move to VPS staging only after the backend APIs and schema are stable.
 
-## Hostinger VPS Production with DBeaver
+## Contabo VPS database access with DBeaver
 
 Use an SSH tunnel in DBeaver instead of exposing PostgreSQL port `5432` publicly.
 
-Run the production scripts in this order:
+The scripts below are for initializing a new database. For the existing Contabo database, use the current release migration instructions.
 
 1. Connect to the VPS `postgres` database as the PostgreSQL administrator and run `database/vps/01_create_database.sql`.
 2. Reconnect to `bizchatdb` as `bizchat_app` and run `database/schema.sql`.

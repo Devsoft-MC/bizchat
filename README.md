@@ -128,7 +128,7 @@ Facility and smart office controls should be added only after the core communica
 - Backend local env file: [backend/.env.example](backend/.env.example)
 
 ## Production Database
-- Host: Hostinger VPS
+- Host: Contabo VPS. Use the [current Studio deployment instructions](https://github.com/Devsoft-MC/bizchat/blob/studio-workspace-and-account-security/README.md#current-status-and-handoff--26-december-2026) for production.
 - PostgreSQL database: `bizchatdb`
 - Application role: `bizchat_app`
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
@@ -166,11 +166,11 @@ Facility and smart office controls should be added only after the core communica
 - International-format mobile numbers and per-user work-location country/timezone fields are implemented
 - iCON Systems onboarding is prepared with slug `icon`, country India, default timezone `Asia/Kolkata`, and Management department
 - The existing local database still needs `database/migrations/001_user_location.sql` applied before creating iCON Systems because PostgreSQL access was unavailable in the managed session
-- Hostinger VPS production database `bizchatdb` is created and owned by `bizchat_app`
+- The production database `bizchatdb` is owned by `bizchat_app`
 - Production schema verification passed: 24 tables, 0 missing tables, 25 custom indexes, `audit_logs` present, `pgcrypto` present, and 0 invalid constraints
 - Backend/schema field alignment, backend JavaScript syntax, international-number unit handling, and mobile TypeScript compilation were rechecked successfully against the production schema
 - iCON Systems is created in production with slug `icon`, Manoj Chendran as active Company Admin, Management department membership, and a repaired `companies.created_by` audit link
-- DevChat backend is deployed on the Hostinger VPS under the legacy PM2 identifier `bizchat-api`, bound privately to `127.0.0.1:5001`
+- This release used the legacy PM2 identifier `bizchat-api` and bound the backend privately to `127.0.0.1:5001`
 - Nginx exposes the API at `https://api.sahiproducts.com/bizchat/api` without changing Sri Vallavan's existing `/api/` route
 - HTTPS is enabled with a dedicated Let's Encrypt certificate for `api.sahiproducts.com`
 - Production health and database-readiness checks pass over public HTTPS
@@ -332,7 +332,7 @@ Completed and deployed on 28 June 2026:
 - Incoming calls also trigger FCM alerts for registered devices
 - Database migration `database/migrations/003_livekit_calls.sql`, backend tests, mobile type checking, web export, iOS simulator compilation, Android standalone APK build, and native LiveKit/WebRTC linking are complete
 - Production `bizchat-api` includes the authenticated call routes, and both voice-message migration `002` and call migration `003` are applied to `bizchatdb`
-- LiveKit Server `1.13.2` runs under systemd on the Hostinger VPS; Nginx exposes its TLS WebSocket endpoint at `https://api.sahiproducts.com/rtc`, with TCP `7881` and UDP `7882` available for media
+- This release configured LiveKit Server `1.13.2` under systemd with a TLS WebSocket endpoint and media ports TCP `7881` and UDP `7882`
 - Production Socket.IO is proxied at `/bizchat/socket.io`, the updated web app is deployed to `https://bizchat-wine.vercel.app`, and Android standalone build `1.0.1` packages the production realtime configuration
 
 Remaining device work:
