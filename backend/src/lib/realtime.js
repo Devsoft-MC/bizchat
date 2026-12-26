@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { env } from '../config/env.js';
+import { findActiveSession } from '../middleware/auth.js';
 
 const DISCONNECT_GRACE_MS = 25_000;
 
@@ -10,10 +11,12 @@ export function createRealtimeServer(httpServer, db) {
     cors: { origin: env.CORS_ORIGIN === '*' ? true : env.CORS_ORIGIN.split(',') }
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
-      socket.auth = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+      const claims = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+      socket.auth = db ? await findActiveSession(db, claims) : claims;
+      if (!socket.auth) throw new Error('Session revoked');
       next();
     } catch {
       next(new Error('authentication_required'));
@@ -75,6 +78,7 @@ export function createRealtimeServer(httpServer, db) {
         if (userSockets.has(userId)) return;
         setPresence(userId, companyId, false).catch((error) => console.warn('User presence could not be updated', error));
       }, DISCONNECT_GRACE_MS);
+      timer.unref();
       offlineTimers.set(userId, timer);
     });
   });

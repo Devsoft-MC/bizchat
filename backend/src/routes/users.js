@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { normalizeMobileNumber } from '../lib/phone-number.js';
-import { authenticate, authorize } from '../middleware/auth.js';
+import { authenticate, authorize, disconnectUser } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
 const MAX_PROFILE_PHOTO_BYTES = 3 * 1024 * 1024;
@@ -96,7 +96,7 @@ async function replaceUserDepartments(client, companyId, userId, departmentIds) 
 
 export function createUsersRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.post('/me/photo', asyncHandler(async (request, response) => {
     const currentResult = await db.query(
@@ -126,6 +126,25 @@ export function createUsersRouter(db) {
       await unlink(storedPath).catch(() => {});
       throw error;
     }
+  }));
+
+  router.delete('/me/photo', asyncHandler(async (request, response) => {
+    const { sub, companyId } = request.auth;
+    const { rows: [user] } = await db.query(
+      `WITH previous AS (
+         SELECT id, profile_photo_url FROM users WHERE id = $1 AND company_id = $2 AND status = 'active' FOR UPDATE
+       )
+       UPDATE users u SET profile_photo_url = NULL, updated_at = now()
+       FROM previous WHERE u.id = previous.id
+       RETURNING u.id, previous.profile_photo_url AS previous_photo`,
+      [sub, companyId]
+    );
+    if (!user) throw notFound('User not found');
+    const name = path.basename(user.previous_photo ?? '');
+    if (user.previous_photo === `/users/${sub}/photo/${name}` && name.startsWith(`${companyId}-${sub}-`)) {
+      await unlink(path.join(profilePhotoDirectory, name)).catch(() => {});
+    }
+    response.json({ user: { id: user.id, profile_photo_url: null } });
   }));
 
   router.get('/:id/photo/:fileName', validate(z.object({ id: z.string().uuid(), fileName: z.string().min(1).max(255) }), 'params'), asyncHandler(async (request, response) => {
@@ -232,6 +251,9 @@ export function createUsersRouter(db) {
       );
       const currentUser = currentResult.rows[0];
       if (!currentUser) throw notFound('User not found');
+      if (currentUser.role === 'super_admin' && request.auth.role !== 'super_admin') {
+        throw new AppError(403, 'protected_super_admin', 'Only a super administrator can change this account');
+      }
       if (request.params.id === request.auth.sub && request.body.role && request.body.role !== currentUser.role) {
         throw new AppError(400, 'self_role_change', 'You cannot change your own administrator role');
       }
@@ -278,10 +300,12 @@ export function createUsersRouter(db) {
   router.patch('/:id/password', authorize('super_admin', 'company_admin'), validate(z.object({ id: z.string().uuid() }), 'params'), validate(passwordSchema), asyncHandler(async (request, response) => {
     const passwordHash = await bcrypt.hash(request.body.newPassword, 12);
     const result = await db.query(
-      `UPDATE users SET password_hash = $1, updated_at = now()
-       WHERE id = $2 AND company_id = $3
+      // An administrator now knows this password, so it no longer proves who owns linked accounts.
+      `UPDATE users SET password_hash = $1, updated_at = now(),
+         account_link_id = CASE WHEN id = $5::uuid THEN account_link_id ELSE NULL END
+       WHERE id = $2 AND company_id = $3 AND (role <> 'super_admin' OR $4 = 'super_admin')
        RETURNING id, first_name, last_name, updated_at`,
-      [passwordHash, request.params.id, request.auth.companyId]
+      [passwordHash, request.params.id, request.auth.companyId, request.auth.role, request.auth.sub]
     );
     if (!result.rows[0]) throw notFound('User not found');
     response.json({ user: result.rows[0] });
@@ -294,13 +318,14 @@ export function createUsersRouter(db) {
     const result = await db.query(
       `UPDATE users SET status = $1,
          deactivated_at = CASE WHEN $1 = 'active' THEN NULL ELSE now() END,
-         deactivated_by = CASE WHEN $1 = 'active' THEN NULL ELSE $2 END,
+         deactivated_by = CASE WHEN $1 = 'active' THEN NULL ELSE $2::uuid END,
          updated_at = now()
-       WHERE id = $3 AND company_id = $4
+       WHERE id = $3 AND company_id = $4 AND (role <> 'super_admin' OR $5 = 'super_admin')
        RETURNING id, first_name, last_name, mobile_number, role, status, updated_at`,
-      [request.body.status, request.auth.sub, request.params.id, request.auth.companyId]
+      [request.body.status, request.auth.sub, request.params.id, request.auth.companyId, request.auth.role]
     );
     if (!result.rows[0]) throw notFound('User not found');
+    if (request.body.status !== 'active') disconnectUser(request, request.params.id);
     response.json({ user: result.rows[0] });
   }));
 
@@ -329,6 +354,7 @@ export function createUsersRouter(db) {
        WHERE user_id = $1 AND company_id = $2`,
       [request.params.id, request.auth.companyId]
     );
+    disconnectUser(request, request.params.id);
     response.json({ deleted: true, userId: request.params.id });
   }));
 

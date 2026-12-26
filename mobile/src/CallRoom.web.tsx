@@ -5,6 +5,7 @@ import { LocalVideoTrack, Room, RoomEvent, Track, type RemoteParticipant, type R
 import { OutgoingRingback } from './CallTone';
 import type { CallRoomProps } from './CallRoom.types';
 import { useTheme } from './theme';
+import { useCallDuration } from './useCallDuration';
 
 const CLASSIC_FONT = 'Georgia';
 
@@ -92,6 +93,7 @@ export default function CallRoom({ session, onEnd, avatar }: CallRoomProps) {
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [changingMedia, setChangingMedia] = useState(false);
+  const duration = useCallDuration(remoteConnected, session.call.started_at);
 
   useEffect(() => {
     let active = true;
@@ -245,7 +247,7 @@ export default function CallRoom({ session, onEnd, avatar }: CallRoomProps) {
                   </View>
                 )}
                 <View style={styles.participantNameBadge}>
-                  <Text numberOfLines={1} style={styles.participantName}>{participantName}</Text>
+                  <Text numberOfLines={1} style={styles.participantName}>{participantName}{participant.isSpeaking ? ' · Speaking' : participant.isMicrophoneEnabled ? '' : ' · Muted'}</Text>
                 </View>
               </View>
             );
@@ -263,7 +265,9 @@ export default function CallRoom({ session, onEnd, avatar }: CallRoomProps) {
           </View>
         ) : null}
         {mediaError ? <View style={styles.mediaError}><Text style={styles.callErrorText}>{mediaError}</Text></View> : null}
-        <View style={[styles.callStatus, remoteConnected && styles.callStatusConnected]}><Text style={styles.callStatusText}>{remoteConnected ? 'Connected' : session.call.status === 'ringing' ? 'Ringing…' : 'Connecting…'}</Text></View>
+        <View style={[styles.callStatus, remoteConnected && styles.callStatusConnected]}><Text style={styles.callStatusText}>
+          {remoteConnected ? `Connected · ${duration} · ${remoteParticipants.length + 1} participants` : session.call.status === 'ringing' ? 'Ringing…' : 'Connecting…'}
+        </Text></View>
       </View>
       <View style={styles.controls}>
         <Pressable accessibilityLabel={microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'} disabled={changingMedia} onPress={toggleMicrophone} style={styles.controlButton}>{microphoneEnabled ? <Mic color="#ffffff" size={23} /> : <MicOff color="#ffffff" size={23} />}</Pressable>

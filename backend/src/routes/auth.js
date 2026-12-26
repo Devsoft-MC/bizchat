@@ -4,10 +4,11 @@ import jwt from 'jsonwebtoken';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { linkAccounts } from '../lib/account-links.js';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError } from '../lib/errors.js';
 import { normalizeMobileNumber } from '../lib/phone-number.js';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, findActiveSession, verifyToken } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
 const loginSchema = z.object({
@@ -25,7 +26,8 @@ const companySelectionSchema = z.object({
 });
 
 const switchCompanySchema = z.object({
-  companyId: z.string().uuid()
+  companyId: z.string().uuid().transform((id) => id.toLowerCase()),
+  password: z.string().min(1).max(128).optional()
 });
 
 const loginLimiter = rateLimit({
@@ -35,8 +37,20 @@ const loginLimiter = rateLimit({
   legacyHeaders: false
 });
 
+const linkAccountSchema = z.object({
+  otherToken: z.string().min(1).max(4096)
+});
+
+const switchLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  skip: (request) => request.body.companyId === request.auth.companyId
+});
+
 function publicUser(user) {
-  const { password_hash: _passwordHash, ...safeUser } = user;
+  const { password_hash: _passwordHash, account_link_id: _accountLinkId, ...safeUser } = user;
   return safeUser;
 }
 
@@ -86,6 +100,10 @@ export function createAuthRouter(db) {
       return;
     }
 
+    // One mobile number and one password opened all of these accounts. Usernames are
+    // only unique within a company, so a shared username is not treated as one person.
+    if (isMobileLogin) await linkAccounts(db, activeUsers.map((user) => user.id));
+
     const choices = activeUsers.map((user) => ({ userId: user.id, companyId: user.company_id }));
     const selectionToken = jwt.sign(
       { purpose: 'company_selection', choices },
@@ -133,10 +151,16 @@ export function createAuthRouter(db) {
     response.json(await createSession(db, user));
   }));
 
-  router.post('/switch-company', validate(switchCompanySchema), authenticate, asyncHandler(async (request, response) => {
+  router.post('/switch-company', validate(switchCompanySchema), authenticate(db), switchLimiter, asyncHandler(async (request, response) => {
+    const { companyId, password } = request.body;
+    // Installed apps also call this when a notification belongs to the current company.
+    const sameCompany = companyId === request.auth.companyId;
+    if (!sameCompany && !password) {
+      throw new AppError(400, 'password_required', 'Enter your password for the organization you want to open.');
+    }
     const result = await db.query(
       `WITH source_user AS (
-         SELECT mobile_number, email
+         SELECT id, mobile_number, email, account_link_id
          FROM users
          WHERE id = $1 AND company_id = $2 AND status = 'active'
        )
@@ -146,22 +170,51 @@ export function createAuthRouter(db) {
          ON target.company_id = $3
         AND target.status = 'active'
         AND (
-          (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
+          target.id = source.id
+          OR target.account_link_id = source.account_link_id
+          OR (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
           OR (source.email IS NOT NULL AND target.email = source.email)
         )
        JOIN companies c ON c.id = target.company_id
        WHERE c.status = 'active'
-       LIMIT 1`,
-      [request.auth.sub, request.auth.companyId, request.body.companyId]
+       ORDER BY (target.mobile_number = source.mobile_number) DESC NULLS LAST, target.id
+       LIMIT 10`,
+      [request.auth.sub, request.auth.companyId, companyId]
     );
-    const user = result.rows[0];
-    if (!user) {
-      throw new AppError(403, 'company_not_available', 'This company is not linked to your signed-in account.');
+    // Administrators type in mobile numbers and emails, so a match does not prove
+    // who owns the target account. Only its password does.
+    let user;
+    for (const candidate of result.rows) {
+      const allowed = sameCompany
+        ? candidate.id === request.auth.sub
+        : await bcrypt.compare(password, candidate.password_hash);
+      if (allowed) {
+        user = candidate;
+        break;
+      }
     }
+    if (!user) {
+      throw new AppError(403, 'company_not_available', 'The password is incorrect, or this organization is not linked to your account.');
+    }
+    if (!sameCompany) await linkAccounts(db, [request.auth.sub, user.id]);
     response.json(await createSession(db, user));
   }));
 
-  router.get('/me', authenticate, asyncHandler(async (request, response) => {
+  // Used after signing in to a second organization while still signed in to the first.
+  router.post('/link-account', validate(linkAccountSchema), authenticate(db), asyncHandler(async (request, response) => {
+    const other = await findActiveSession(db, verifyToken(request.body.otherToken));
+    if (!other) throw new AppError(403, 'account_inactive', 'The other account is not active');
+    // Colleagues can share a computer, so two sessions must also share contact details.
+    const { rows } = await db.query(
+      `SELECT 1 FROM users a JOIN users b ON b.id = $2 AND b.id <> a.id
+       WHERE a.id = $1 AND (a.mobile_number = b.mobile_number OR a.email = b.email)`,
+      [request.auth.sub, other.sub]
+    );
+    if (rows.length) await linkAccounts(db, [request.auth.sub, other.sub]);
+    response.json({ linked: rows.length > 0 });
+  }));
+
+  router.get('/me', authenticate(db), asyncHandler(async (request, response) => {
     const result = await db.query(
       `SELECT id, company_id, first_name, last_name, employee_code, job_title,
               mobile_number, username, country_code, timezone, email, role, profile_photo_url, status, last_login_at

@@ -86,6 +86,7 @@ export type Meeting = {
   starts_at: string;
   duration_minutes: number;
   notes: string;
+  join_url?: string | null;
   status: 'scheduled' | 'cancelled' | 'completed';
   organizer_first_name: string;
   organizer_last_name: string | null;
@@ -122,6 +123,7 @@ export type ChatMessage = {
   edited_at: string | null;
   created_at: string;
   delivery_status?: 'sent' | 'delivered' | 'read' | null;
+  group_receipts?: { total: number; delivered: number; readBy: string[] } | null;
   sender_first_name?: string;
   sender_last_name?: string | null;
   metadata?: {
@@ -179,6 +181,7 @@ export type NewCompanyInput = {
   country: string;
   timezone: string;
   departments: string[];
+  studioEnabled?: boolean;
   admin: {
     firstName: string;
     lastName: string;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
   createStudioSocialAccount, getStudioSocialAccounts, setStudioSocialAccountRole, studioPlatformLabels,
   type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioSocialAccount,
@@ -14,6 +14,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   token: string; canManage: boolean; members: StudioMember[];
 }) {
   const { theme } = useTheme();
+  const wide = useWindowDimensions().width >= 1050;
   const [accounts, setAccounts] = useState<StudioSocialAccount[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -21,6 +22,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   const [displayName, setDisplayName] = useState('');
   const [handle, setHandle] = useState('');
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<StudioPlatform | ''>('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -76,12 +78,17 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   const card = [styles.card, { backgroundColor: theme.surface, borderColor: theme.border }];
   const input = [styles.input, { backgroundColor: theme.page, borderColor: theme.border, color: theme.text }];
   const selected = accounts.find((account) => account.id === selectedId);
+  const visibleAccounts = accounts.filter(({ platform }) => !filter || filter === platform);
+  const platforms = platformKeys.filter((key) => accounts.some(({ platform }) => platform === key));
   const visibleMembers = members.filter((member) => [member.first_name, member.last_name, member.username, member.mobile_number]
     .filter(Boolean).join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <View style={styles.section}>
       <View style={styles.row}>
-        <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Social accounts</Text>
+        <View>
+          <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Publishing accounts</Text>
+          <Text style={{ color: theme.muted }}>{accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} set up for manual publishing</Text>
+        </View>
         {canManage ? (
           <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => setAdding(!adding)} style={styles.action}>
             <Text style={{ color: theme.accent }}>{adding ? 'Cancel' : 'Add account'}</Text>
@@ -120,10 +127,18 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
         </View>
       ) : null}
       {!loading && !error && !accounts.length ? <Text style={{ color: theme.muted }}>{canManage ? 'Add a social account to assign staff access.' : 'You have no assigned social accounts.'}</Text> : null}
-      {accounts.map((account) => (
-        <View key={account.id} style={card}>
+      {platforms.length > 1 ? <View style={styles.platforms}>{(['', ...platforms] as const).map((value) => (
+        <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: filter === value }} onPress={() => setFilter(value)}
+          style={[styles.option, { borderColor: filter === value ? theme.accent : theme.border, backgroundColor: filter === value ? theme.surfaceAlt : theme.surface }]}>
+          <Text style={{ color: theme.text }}>{value ? studioPlatformLabels[value] : 'All platforms'}</Text>
+        </Pressable>
+      ))}</View> : null}
+      <View style={[styles.section, wide && styles.accountGrid]}>
+      {visibleAccounts.map((account) => (
+        <View key={account.id} style={[card, wide && styles.accountColumn]}>
           <Text style={[styles.label, { color: theme.text }]}>{account.display_name}</Text>
-          <Text style={{ color: theme.muted }}>{studioPlatformLabels[account.platform]} · @{account.handle} · Not connected</Text>
+          <Text style={{ color: theme.muted }}>{studioPlatformLabels[account.platform]} · @{account.handle}</Text>
+          <Text style={{ color: theme.muted }}>Manual publishing{canManage ? ` · ${new Set(account.grants.map(({ userId }) => userId)).size} assigned staff` : ''}</Text>
           {canManage ? (
             <Pressable accessibilityRole="button" accessibilityLabel={`Manage staff access for ${account.display_name}`}
               accessibilityState={{ expanded: selectedId === account.id }} onPress={() => {
@@ -135,6 +150,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
           ) : <Text style={{ color: theme.text }}>{account.grants.map(({ role }) => roles[role]).join(' · ')}</Text>}
         </View>
       ))}
+      </View>
       {canManage && selected ? (
         <View style={card}>
           <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Staff access · {selected.display_name}</Text>
@@ -176,4 +192,6 @@ const styles = StyleSheet.create({
   input: { borderWidth: 1, borderRadius: 8, minHeight: 44, paddingHorizontal: 12 },
   save: { minHeight: 44, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   member: { borderTopWidth: 1, paddingTop: 10, gap: 4 },
+  accountGrid: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },
+  accountColumn: { flexBasis: '46%', flexGrow: 1 },
 });

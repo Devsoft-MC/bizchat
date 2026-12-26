@@ -1,19 +1,43 @@
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ArrowLeft, CalendarDays, ClipboardCheck, House, Menu, MessageSquare, Plus, Send, Share2, SquarePen, Users, type LucideIcon } from 'lucide-react-native';
 import { getStudioAccess, getStudioCompanies, getStudioMembers, previewStudioTranslation, setStudioEnabled, setStudioRole, type StudioCompany, type StudioMember, type StudioRole, type StudioTranslationProvider, type StudioTranslationResult } from './api';
 import { useTheme } from './theme';
-import StudioPosts from './StudioPosts';
+import StudioPosts, { type StudioMediaKind } from './StudioPosts';
 import StudioLanguages from './StudioLanguages';
 import StudioSocialAccounts from './StudioSocialAccounts';
 import StudioPostDestinations from './StudioPostDestinations';
+import StudioHome, { type TeamShortcut } from './StudioHome';
 
 const roleLabels = { editor: 'Editor', approver: 'Approver' } as const;
 const studioRoles = ['editor', 'approver'] as const;
 type StudioAccess = Awaited<ReturnType<typeof getStudioAccess>>;
+const primaryNav = [
+  { id: 'home', label: 'Home', icon: House },
+  { id: 'plan', label: 'Plan', icon: CalendarDays },
+  { id: 'create', label: 'Create', icon: SquarePen },
+  { id: 'publish', label: 'Publish', icon: Send },
+] as const;
+const secondaryNav = [
+  { id: 'review', label: 'Review queue', icon: ClipboardCheck },
+  { id: 'accounts', label: 'Social accounts', icon: Share2 },
+  { id: 'members', label: 'Studio roles', icon: Users },
+] as const;
+type Section = typeof primaryNav[number]['id'] | typeof secondaryNav[number]['id'] | 'more';
+const titles: Record<Section, string> = {
+  home: 'Studio home', plan: 'Plan', create: 'Create', publish: 'Publish',
+  review: 'Review queue', accounts: 'Social accounts', members: 'Studio roles', more: 'More',
+};
 
-export default function StudioScreen({ token, onBack }: { token: string; onBack: () => void }) {
+export default function StudioScreen({ token, onBack, onTeam, onCreateOrganization }: {
+  token: string; onBack: () => void; onTeam: (shortcut?: TeamShortcut) => void; onCreateOrganization?: () => void;
+}) {
   const { theme } = useTheme();
+  const wide = useWindowDimensions().width >= 900;
+  const scroll = useRef<ScrollView>(null);
+  const [section, setSection] = useState<Section>('home');
+  const [startNew, setStartNew] = useState<StudioMediaKind | null>(null);
   const [access, setAccess] = useState<StudioAccess | null>(null);
   const [companies, setCompanies] = useState<StudioCompany[]>([]);
   const [members, setMembers] = useState<StudioMember[]>([]);
@@ -22,6 +46,8 @@ export default function StudioScreen({ token, onBack }: { token: string; onBack:
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [destinationRevision, setDestinationRevision] = useState(0);
+  const [companyQuery, setCompanyQuery] = useState('');
+  const [companyFilter, setCompanyFilter] = useState<'All' | 'Studio enabled' | 'Team only'>('All');
 
   useEffect(() => {
     let active = true;
@@ -53,7 +79,7 @@ export default function StudioScreen({ token, onBack }: { token: string; onBack:
     setError('');
     try {
       const { company } = await setStudioEnabled(token, id, enabled);
-      setCompanies((items) => items.map((item) => item.id === id ? company : item));
+      setCompanies((items) => items.map((item) => item.id === id ? { ...item, ...company } : item));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to update Studio access.');
     } finally {
@@ -75,13 +101,75 @@ export default function StudioScreen({ token, onBack }: { token: string; onBack:
   }
 
   const card = [styles.card, { backgroundColor: theme.surface, borderColor: theme.border }];
+  const workspace = Boolean(access?.company.enabled && !access.canManageCompanies);
+  const canEdit = Boolean(access?.canManageMembers || access?.roles.includes('editor'));
+  const canReview = Boolean(access?.canManageMembers || access?.roles.includes('approver'));
+  const canReadPosts = Boolean(access?.translationProviders);
+  const destinationSection = section === 'create' || section === 'review' || section === 'plan' || section === 'publish' ? section : null;
+  const secondaryItems = secondaryNav.filter(({ id }) => id !== 'members' || access?.canManageMembers);
+  const workspaceName = access?.company.name || 'Nexochat';
+  const visibleCompanies = companies.filter((company) =>
+    (companyFilter === 'All' || company.enabled === (companyFilter === 'Studio enabled'))
+    && [company.name, company.slug, company.admin_name].filter(Boolean).join(' ').toLowerCase().includes(companyQuery.trim().toLowerCase()));
+
+  function navigate(next: Section, newPost: StudioMediaKind | null = null) {
+    setStartNew(newPost);
+    setSection(next);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+
+  function navButton(label: string, Icon: LucideIcon, onPress: () => void, selected = false, compact = false) {
+    const color = selected ? theme.accent : theme.text;
+    return (
+      <Pressable key={label} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected }}
+        onPress={onPress} style={({ pressed }) => [
+          styles.navButton, compact && styles.compactNav,
+          { backgroundColor: selected ? theme.surfaceAlt : 'transparent', opacity: pressed ? 0.65 : 1 },
+        ]}>
+        <Icon size={18} color={color} />
+        <Text numberOfLines={1} style={[styles.navLabel, { color }]}>{label}</Text>
+      </Pressable>
+    );
+  }
+
+  function newPostButton() {
+    return <Pressable accessibilityRole="button" onPress={() => navigate('create', 'any')}
+      style={[styles.newPost, { backgroundColor: theme.accent }]}>
+      <Plus size={17} color={theme.onAccent} />
+      <Text style={[styles.navLabel, { color: theme.onAccent }]}>New post</Text>
+    </Pressable>;
+  }
+
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: theme.page }]}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <Pressable accessibilityRole="button" onPress={onBack} style={styles.link}>
-          <Text style={{ color: theme.accent }}>‹ Back</Text>
+      <View style={[styles.topBar, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Back to workspace" onPress={onBack} style={styles.backButton}>
+          <ArrowLeft size={20} color={theme.accent} />
         </Pressable>
-        <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Social Media Studio</Text>
+        <Image source={require('../assets/icon.png')} style={styles.logo} />
+        <View style={styles.label}>
+          <Text numberOfLines={1} style={[styles.name, { color: theme.text }]}>{workspaceName}</Text>
+          <Text style={[styles.navLabel, { color: theme.accent }]}>Studio</Text>
+        </View>
+        {workspace && !wide && section === 'home' && Platform.OS === 'web' && canEdit ? newPostButton() : null}
+      </View>
+      <View style={styles.workspace}>
+      {workspace && wide ? (
+        <ScrollView key="studio-sidebar" style={[styles.sidebar, { backgroundColor: theme.surface, borderColor: theme.border }]} contentContainerStyle={styles.sidebarContent}>
+          {primaryNav.map(({ id, label, icon }) => navButton(label, icon, () => navigate(id), section === id))}
+          <View style={[styles.navDivider, { borderColor: theme.border }]} />
+          {secondaryItems.map(({ id, label, icon }) => navButton(label, icon, () => navigate(id), section === id))}
+          <View style={[styles.navDivider, { borderColor: theme.border }]} />
+          {navButton('Team', MessageSquare, () => onTeam())}
+        </ScrollView>
+      ) : null}
+      <ScrollView key="studio-main" ref={scroll} style={styles.main} contentContainerStyle={[styles.content, wide && styles.wideContent]}>
+        <View style={styles.headingRow}>
+          <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>
+            {workspace ? titles[section] : access?.canManageCompanies ? 'Organisations' : 'Social Media Studio'}
+          </Text>
+          {workspace && wide && section === 'home' && Platform.OS === 'web' && canEdit ? newPostButton() : null}
+        </View>
         {loading ? <ActivityIndicator color={theme.accent} /> : null}
         {error ? (
           <View style={card}>
@@ -93,33 +181,61 @@ export default function StudioScreen({ token, onBack }: { token: string; onBack:
         ) : null}
         {access?.canManageCompanies ? (
           <>
-            <Text style={{ color: theme.muted }}>Enable Studio for each organisation.</Text>
-            {companies.map((company) => (
+            <View style={[card, styles.row]}>
+              <View style={styles.label}>
+                <Text style={[styles.name, { color: theme.text }]}>{companies.length} active organizations</Text>
+                <Text style={{ color: theme.muted }}>{companies.filter((company) => company.enabled).length} with Studio enabled</Text>
+              </View>
+              {onCreateOrganization ? navButton('Create organization', Plus, onCreateOrganization) : null}
+            </View>
+            <TextInput accessibilityLabel="Search organizations" placeholder="Search by name, slug, or administrator"
+              placeholderTextColor={theme.muted} value={companyQuery} onChangeText={setCompanyQuery}
+              style={[styles.search, { backgroundColor: theme.surface, borderColor: theme.border, color: theme.text }]} />
+            <View style={styles.filters}>
+              {(['All', 'Studio enabled', 'Team only'] as const).map((filter) => navButton(filter, Users, () => setCompanyFilter(filter), companyFilter === filter))}
+            </View>
+            {!visibleCompanies.length ? <Text style={{ color: theme.muted }}>No matching organizations.</Text> : null}
+            {visibleCompanies.map((company) => (
               <View key={company.id} style={[card, styles.row]}>
                 <View style={styles.label}>
                   <Text style={[styles.name, { color: theme.text }]}>{company.name}</Text>
                   <Text style={{ color: theme.muted }}>{company.slug} · {company.enabled ? 'Enabled' : 'Disabled'}</Text>
+                  <Text style={{ color: theme.muted }}>{[company.timezone, company.staff_count !== undefined ? `${company.staff_count} active staff` : null, company.admin_name].filter(Boolean).join(' · ')}</Text>
                 </View>
                 <Switch accessibilityLabel={`Enable Studio for ${company.name}`} disabled={saving} value={company.enabled} onValueChange={(value) => void updateCompany(company.id, value)} />
               </View>
             ))}
           </>
         ) : null}
-        {access?.company.enabled && !access.canManageCompanies ? (
+        {workspace && section === 'home' && access ? (
+          <StudioHome token={token} userId={access.userId} canReadPosts={canReadPosts}
+            canCreate={canEdit} canReview={access.canReview} canReviewPosts={canReview}
+            timezone={access.company.timezone} wide={wide} onOpen={(next) => navigate(next)}
+            onCreate={(media) => navigate('create', media)} onTeam={onTeam} />
+        ) : null}
+        {workspace && section === 'more' ? (
+          <View style={card}>
+            {secondaryItems.map(({ id, label, icon }) => navButton(label, icon, () => navigate(id)))}
+            {navButton('Team', MessageSquare, () => onTeam())}
+          </View>
+        ) : null}
+        {workspace && section === 'accounts' && access ? (
           <StudioSocialAccounts key={token} token={token} canManage={access.canManageMembers} members={members} />
         ) : null}
-        {access?.translationProviders ? (
-          <StudioPosts key={token} token={token} userId={access.userId} companyAdmin={access.canManageMembers}
-            canEdit={access.canManageMembers || access.roles.includes('editor')}
-            canReview={access.canManageMembers || access.roles.includes('approver')}
+        {access?.translationProviders && (section === 'create' || (section === 'review' && canReview)) ? (
+          <StudioPosts key={`posts:${section}`} token={token} userId={access.userId} companyAdmin={access.canManageMembers}
+            canEdit={section === 'create' && canEdit}
+            canReview={canReview}
+            startNew={startNew}
+            reviewOnly={section === 'review'}
             canTranslate={access.translationProviders.openai} languages={access.translationLanguages}
             onDestinationAdded={() => setDestinationRevision((value) => value + 1)} />
         ) : null}
-        {access?.company.enabled && !access.canManageCompanies ? (
-          <StudioPostDestinations key={token} token={token} userId={access.userId}
+        {workspace && destinationSection && access ? (
+          <StudioPostDestinations key={`destinations:${destinationSection}`} token={token} userId={access.userId} section={destinationSection}
             admin={access.canManageMembers} revision={destinationRevision} timezone={access.company.timezone} />
         ) : null}
-        {access?.canManageMembers ? (
+        {access?.canManageMembers && section === 'members' ? (
           <>
             <Text style={{ color: theme.muted }}>{access.company.name} · Studio roles for active members</Text>
             {members.map((member) => {
@@ -139,18 +255,23 @@ export default function StudioScreen({ token, onBack }: { token: string; onBack:
             })}
           </>
         ) : null}
-        {access && !access.canManageCompanies && !access.canManageMembers ? (
+        {access && !access.canManageCompanies && !workspace ? (
           <View style={card}>
             <Text style={[styles.name, { color: theme.text }]}>{access.company.name}</Text>
-            <Text style={{ color: theme.muted }}>{!access.company.enabled
-              ? 'Studio is disabled for this organisation.'
-              : access.roles.length ? access.roles.map((role) => roleLabels[role]).join(', ') : 'Post permissions are managed separately from social account access.'}</Text>
+            <Text style={{ color: theme.muted }}>Studio is disabled for this organisation.</Text>
           </View>
         ) : null}
-        {access?.translationProviders ? (
+        {access?.translationProviders && section === 'create' ? (
           <TranslationPreview token={token} providers={access.translationProviders} languages={access.translationLanguages} />
         ) : null}
       </ScrollView>
+      </View>
+      {workspace && !wide ? (
+        <View style={[styles.bottomNav, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          {primaryNav.map(({ id, label, icon }) => navButton(label, icon, () => navigate(id), section === id, true))}
+          {navButton('More', Menu, () => navigate('more'), secondaryItems.some(({ id }) => id === section) || section === 'more', true)}
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -232,8 +353,25 @@ function TranslationPreview({ token, providers, languages }: {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  content: { width: '100%', maxWidth: 760, alignSelf: 'center', padding: 20, gap: 12 },
+  topBar: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 60, paddingHorizontal: 12, borderBottomWidth: 1 },
+  logo: { width: 28, height: 28, borderRadius: 6 },
+  backButton: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  workspace: { flex: 1, flexDirection: 'row' },
+  sidebar: { width: 222, flexGrow: 0, borderRightWidth: 1 },
+  sidebarContent: { padding: 12, gap: 4 },
+  main: { flex: 1 },
+  content: { width: '100%', alignSelf: 'center', padding: 16, gap: 16 },
+  wideContent: { maxWidth: 1280, padding: 24 },
+  headingRow: { flexDirection: 'row', gap: 12, alignItems: 'center', justifyContent: 'space-between' },
   heading: { fontSize: 28, fontWeight: '700' },
+  navButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, borderRadius: 8 },
+  navLabel: { fontSize: 13, fontWeight: '600' },
+  navDivider: { borderTopWidth: 1, marginVertical: 8 },
+  bottomNav: { flexDirection: 'row', borderTopWidth: 1, padding: 4 },
+  compactNav: { flex: 1, flexDirection: 'column', justifyContent: 'center', gap: 3, minHeight: 52, paddingHorizontal: 1 },
+  newPost: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12, borderRadius: 8 },
+  search: { minHeight: 44, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12 },
+  filters: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   link: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44 },
   card: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 6 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 44 },

@@ -13,6 +13,14 @@ const createMeetingSchema = z.object({
   startsAt: z.string().datetime({ offset: true }),
   durationMinutes: z.number().int().min(5).max(480),
   notes: z.string().trim().max(4000).optional().default(''),
+  joinUrl: z.string().trim().max(2048).url().refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }, 'Enter an HTTPS meeting link without credentials').nullable().optional(),
   participantIds: z.array(z.string().uuid()).min(1).max(100)
     .transform((ids) => [...new Set(ids)])
 });
@@ -35,7 +43,7 @@ async function withTransaction(db, callback) {
 
 const meetingSelect = `
   SELECT meeting.id, meeting.company_id, meeting.organizer_id, meeting.title,
-         meeting.starts_at, meeting.duration_minutes, meeting.notes, meeting.status,
+         meeting.starts_at, meeting.duration_minutes, meeting.notes, meeting.join_url, meeting.status,
          meeting.created_at, meeting.updated_at,
          organizer.first_name AS organizer_first_name,
          organizer.last_name AS organizer_last_name,
@@ -119,7 +127,7 @@ async function notifyMeetingParticipants(db, request, meeting, participantIds, u
 
 export function createMeetingsRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.get('/', asyncHandler(async (request, response) => {
     const result = await db.query(
@@ -137,7 +145,7 @@ export function createMeetingsRouter(db) {
   }));
 
   router.post('/', validate(createMeetingSchema), asyncHandler(async (request, response) => {
-    const { title, startsAt, durationMinutes, notes, participantIds } = request.body;
+    const { title, startsAt, durationMinutes, notes, joinUrl, participantIds } = request.body;
     if (participantIds.includes(request.auth.sub)) {
       throw new AppError(400, 'invalid_participants', 'You are already included as the meeting organizer');
     }
@@ -157,9 +165,9 @@ export function createMeetingsRouter(db) {
       }
       await client.query(
         `INSERT INTO meetings
-           (id, company_id, organizer_id, title, starts_at, duration_minutes, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [meetingId, request.auth.companyId, request.auth.sub, title, startsAt, durationMinutes, notes]
+           (id, company_id, organizer_id, title, starts_at, duration_minutes, notes, join_url)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [meetingId, request.auth.companyId, request.auth.sub, title, startsAt, durationMinutes, notes, joinUrl ?? null]
       );
       await client.query(
         `INSERT INTO meeting_participants (meeting_id, user_id)
@@ -174,7 +182,7 @@ export function createMeetingsRouter(db) {
   }));
 
   router.put('/:meetingId', validate(meetingIdSchema, 'params'), validate(createMeetingSchema), asyncHandler(async (request, response) => {
-    const { title, startsAt, durationMinutes, notes, participantIds } = request.body;
+    const { title, startsAt, durationMinutes, notes, joinUrl, participantIds } = request.body;
     if (participantIds.includes(request.auth.sub)) {
       throw new AppError(400, 'invalid_participants', 'You are already included as the meeting organizer');
     }
@@ -200,9 +208,10 @@ export function createMeetingsRouter(db) {
       }
       await client.query(
         `UPDATE meetings
-         SET title = $4, starts_at = $5, duration_minutes = $6, notes = $7, updated_at = now()
+         SET title = $4, starts_at = $5, duration_minutes = $6, notes = $7,
+             join_url = CASE WHEN $8::boolean THEN $9 ELSE join_url END, updated_at = now()
          WHERE id = $1 AND company_id = $2 AND organizer_id = $3`,
-        [request.params.meetingId, request.auth.companyId, request.auth.sub, title, startsAt, durationMinutes, notes]
+        [request.params.meetingId, request.auth.companyId, request.auth.sub, title, startsAt, durationMinutes, notes, joinUrl !== undefined, joinUrl ?? null]
       );
       await client.query('DELETE FROM meeting_participants WHERE meeting_id = $1', [request.params.meetingId]);
       await client.query(

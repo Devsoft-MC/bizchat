@@ -37,6 +37,7 @@ CREATE TABLE users (
     CHECK (studio_roles <@ ARRAY['editor', 'approver']::TEXT[]
       AND array_position(studio_roles, NULL) IS NULL),
   profile_photo_url TEXT,
+  account_link_id UUID,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'suspended')),
   last_login_at TIMESTAMPTZ,
   last_seen_at TIMESTAMPTZ,

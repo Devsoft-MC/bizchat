@@ -15,6 +15,7 @@ import { LocalVideoTrack, Track } from 'livekit-client';
 import { OutgoingRingback } from './CallTone';
 import type { CallRoomProps } from './CallRoom.types';
 import { useTheme } from './theme';
+import { useCallDuration } from './useCallDuration';
 
 registerGlobals();
 
@@ -96,8 +97,9 @@ function CallStage({ session, onEnd, roomConnected, avatar }: CallRoomProps & { 
   const [mediaError, setMediaError] = useState('');
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const remoteConnected = remoteParticipants.length > 0;
+  const duration = useCallDuration(remoteConnected, session.call.started_at);
   const callStatus = remoteConnected
-    ? 'Connected'
+    ? `Connected · ${duration} · ${remoteParticipants.length + 1} participants`
     : session.call.status === 'ringing'
       ? 'Ringing…'
       : roomConnected
@@ -194,7 +196,9 @@ function CallStage({ session, onEnd, roomConnected, avatar }: CallRoomProps & { 
                     </View>
                   )}
                   <View style={styles.participantNameBadge}>
-                    <Text numberOfLines={1} style={styles.participantName}>{participantName}</Text>
+                    <Text numberOfLines={1} style={styles.participantName}>
+                      {participantName}{track.participant.isSpeaking ? ' · Speaking' : track.participant.isMicrophoneEnabled ? '' : ' · Muted'}
+                    </Text>
                   </View>
                 </View>
               );

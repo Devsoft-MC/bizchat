@@ -114,6 +114,7 @@ Facility and smart office controls should be added only after the core communica
 - Hosting: existing VPS
 
 ## Documentation
+- [52-screen implementation tracker](#52-screen-implementation-tracker)
 - [bizchat-project-decisions.md](bizchat-project-decisions.md)
 - [docs/sdlc.md](docs/sdlc.md)
 - [docs/db-structure.md](docs/db-structure.md)
@@ -134,7 +135,7 @@ Facility and smart office controls should be added only after the core communica
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
 
 ## Current Progress
-- Social Media Studio supports organization enablement, draft review, per-account approvals, manual posting schedules, an agenda, and publication history. The Studio release has been validated locally and is pending deployment.
+- The local Studio preview includes Home, the multi-destination editor, grouped review, the content calendar, and the manual publishing queue. See the [52-screen implementation tracker](#52-screen-implementation-tracker) for what is still pending.
 - Product branding is Nexochat across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
 - Device-first privacy architecture is approved and documented in [docs/device-first-privacy.md](docs/device-first-privacy.md)
 - Production migration `004_device_first_delivery.sql` is applied, adding empty company-scoped tables for public device key bundles, one-time public prekeys, and temporary opaque encrypted delivery envelopes
@@ -198,7 +199,7 @@ Facility and smart office controls should be added only after the core communica
 - Android FCM plumbing is implemented locally: native token registration, authenticated device storage, message-triggered multicast sends, logout revocation, and automatic retirement of invalid tokens
 - A fresh Firebase-enabled Android release APK was built successfully; the private Firebase Admin service account and authenticated device-token route are deployed on the VPS, with a two-device background-delivery test still pending
 - The iOS Firebase Messaging client is integrated locally with FCM token registration and refresh handling; signed-device delivery still needs Apple signing, an APNs key in Firebase, and physical-device verification
-- Multi-company active-workspace behavior is implemented locally: one user can actively work in one company at a time, linked mobile/email company memberships receive company-labeled message and call pushes, notification taps can switch to the target company, and answering another-company call switches safely before joining
+- Multi-company active-workspace behavior is implemented locally: one user can actively work in one company at a time, company accounts linked by signing in to each of them receive company-labeled message and call pushes, and opening a notification or answering a call from another company asks for that company's password before switching
 - The production `/api/users/directory` endpoint returns only active colleagues from the signed-in user's company, excludes the requester, and does not expose admin-only contact/status controls
 - Production verification as Mrudul's real `user` role returned HTTP 200 with both active Manoj colleagues; the admin visual regression also passed without browser errors
 - Expo web production is deployed on Vercel at `https://bizchat-wine.vercel.app` and visually verified with the production API configuration
@@ -245,6 +246,64 @@ Deferred Apple account and physical-device work:
 - Create an APNs authentication key in the Apple Developer account and upload it to Firebase Cloud Messaging with its Key ID and Apple Team ID
 - Connect, trust, and enable Developer Mode on a physical iPhone
 - Make a signed iPhone build, sign in to DevChat, confirm the iOS FCM token is stored in `user_devices`, and verify foreground, background, and terminated-app message delivery
+
+## 52-Screen Implementation Tracker
+
+The Stitch export contains 26 desktop/mobile pairs. Each row below covers one desktop screen and one mobile screen. The two interactive prototypes are separate from the 52-screen count.
+
+| Status | Screen count |
+| --- | ---: |
+| Local implementation available, with remaining differences tracked below | 50 |
+| Awaiting live connector support | 2 |
+
+The audit compares the export with the current source and previously verified preview flows. It does not represent a fresh browser walkthrough of every screen. The design reference is the Stitch export. See also the [design handoff](docs/nexochat-figma-handoff.md).
+
+### Design-based screens available in the local preview
+
+| Pair | Screen | Implemented | Still pending |
+| --- | --- | --- | --- |
+| H01 | Studio Home | Live drafts, review, schedule, and ready-to-publish dashboard. Responsive desktop sidebar and mobile navigation. | Library, publishing alerts, and the remaining layout details. |
+| C02 | Post or Reel editor | Shared media upload, per-account captions, responsive preview, and batch save or submit for review. Caption translation and audio conversion are available when the provider is configured. | Platform-specific fields, Library picker, and remaining design details. |
+| C06 | Review detail | Grouped destination versions, shared media preview, per-account approval and change requests, and batch approval. | Review checklist, organizer and reviewer detail, and a combined approve-and-schedule action. |
+| P01 | Content Calendar | Agenda, week, and month views, date navigation, account and scheduled/published filters, and destination details in the organization time zone. | Draft and review items without planning dates, platform failures, and remaining design details. |
+| U01 | Publish queue and history | Grouped ready, scheduled, and manually published destinations, with account filtering and per-destination details. | Automatic outcomes, failure alerts, and remaining layout details. |
+| U02 | Schedule or publish | Schedule one or several approved destinations for manual posting with a shared time. Individual rescheduling and cancellation are available. | Automatic publishing, publish-now, and per-account timing within a single batch. |
+| U04 | Publish manually | Guided per-destination flow to download approved media, copy the caption, and record the live link. | Platform-specific export packages and recovery from a failed automatic upload. |
+
+### Account, administration, and Team screens in the local preview
+
+| Pair | Screen | Implemented | Still pending |
+| --- | --- | --- | --- |
+| A01 | Sign-in states | Username and mobile sign-in, loading, errors, and administrator-assisted password recovery instructions. | Self-service password recovery and remaining styling differences. |
+| A02 | Organization chooser and switcher | Password-matched workspace cards and signed-in switching with reauthentication. | Per-workspace activity counts and remaining layout differences. |
+| O01 | Nexovant organizations | Searchable Super Admin console, Studio status filters, staff counts, and Studio enablement. | Licensing and an audit log UI. |
+| O02 | Create organization and first admin | One form provisions the organization, first admin, departments, and Studio access. | Administrator supplies the temporary password. Automatic password generation is pending in the form. |
+| O03 | Users and departments | Staff search, department filters, department creation and editing, and user assignments. | Remaining exported layout differences. |
+| O04 | User details and permissions | Profile, status, department, Studio role, and per-account permissions in user details. Password reset is linked from the screen. | Remaining exported layout differences. |
+| O05 | Social accounts | Responsive account cards, platform filters, manual account registration, and staff permissions. | Provider OAuth, reconnect, and connection status. |
+| O06 | User administration forms | Add and edit, assign departments, change Studio access, activate or suspend, and open password reset. | Password reset is a separate form and does not end the user's existing sessions. Suspension, deletion, and role changes apply to existing sessions immediately. |
+| N01 | Notifications center | Message activity, unread filter, mark messages read in bulk, meeting invitations, and missed-call links. | Persisted read status for call and meeting alerts and group mention alerts. |
+| S01 | Profile and settings | Profile identity, photo upload and removal, themes, ringtone, web notification settings, and sign-out. | Granular per-event notification preferences. |
+| T01 | Team inbox and people | Searchable chat inbox and separate People navigation on desktop and mobile. | Combined desktop inbox and directory panel from the export. |
+| T02 | People and new group | Searchable directory, online filter, and searchable group member selection. | Group creation opens as a separate form. |
+| T03 | Direct and group chat | Desktop chat rail, mobile conversation view, attachments, voice notes, and call entry points. | Remaining visual differences and inline document preview. |
+| T04 | Active call | Existing answer, decline, and connected controls, with elapsed time and participant status. | Live call verification on target devices and remaining visual details. |
+| T05 | Meetings list and editor | List, schedule, edit, and cancel. Join opens the organizer's optional HTTPS meeting link. | Provisioning a native Nexochat meeting room. |
+| T06 | Direct chat delivery states | Labeled sent, delivered, and read indicators with message times. | Separate timestamps for delivery and read events. |
+| T07 | Group chat delivery states | Sender-visible reader names and delivery counts for group messages. | Expanded recipient receipt detail view. |
+| T08 | Call states and history | Incoming and outgoing call states, audio/video controls, duration, and filterable history. | Live cross-device verification and remaining visual details. |
+
+### Screens without a corresponding workflow
+
+| Pair | Screen | Still pending |
+| --- | --- | --- |
+| U03 | Publishing result and recovery | Automatic publication results per account, attempt log, and retry or manual fallback from a failed attempt. |
+
+Complete the screen layouts and manual publishing flow first. Live Instagram and YouTube publishing requires authorized test accounts and verified connector access.
+
+### Local-to-VPS handoff
+
+Use the local preview for acceptance before updating production. Back up the VPS database and current release, verify its migration history, then apply the missing migrations in order through `013_verified_account_links.sql`. Migration 013 pauses push alerts on devices shared by several accounts until the app is next opened on them. Deploy the matching API before the web client and verify health, login, Studio review, manual scheduling, and Team flows. Keep the VPS database, signing keys, push configuration, and Studio provider settings in the server environment. The local demo database and credentials are for the preview only.
 
 ## Screen Design Direction — Development Started
 

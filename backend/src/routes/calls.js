@@ -66,12 +66,12 @@ async function getCallForUser(db, callId, companyId, userId) {
 
 export function createCallsRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.get('/incoming', asyncHandler(async (request, response) => {
     const result = await db.query(
       `WITH source AS (
-         SELECT mobile_number, email
+         SELECT account_link_id
          FROM users
          WHERE id = $1 AND company_id = $2 AND status = 'active'
        ), linked_users AS (
@@ -81,9 +81,7 @@ export function createCallsRouter(db) {
            ON target.status = 'active'
           AND (
             (target.id = $1 AND target.company_id = $2)
-            OR
-            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
-            OR (source.email IS NOT NULL AND target.email = source.email)
+            OR target.account_link_id = source.account_link_id
           )
          JOIN companies linked_company ON linked_company.id = target.company_id AND linked_company.status = 'active'
        )
@@ -267,7 +265,7 @@ export function createCallsRouter(db) {
 
     const updated = await db.query(
       `WITH source AS (
-         SELECT mobile_number, email
+         SELECT account_link_id
          FROM users
          WHERE id = $2 AND company_id = $3 AND status = 'active'
        ), linked_users AS (
@@ -277,9 +275,7 @@ export function createCallsRouter(db) {
            ON target.status = 'active'
           AND (
             (target.id = $2 AND target.company_id = $3)
-            OR
-            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
-            OR (source.email IS NOT NULL AND target.email = source.email)
+            OR target.account_link_id = source.account_link_id
           )
          JOIN companies linked_company ON linked_company.id = target.company_id AND linked_company.status = 'active'
        ), participant AS (

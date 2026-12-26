@@ -6,7 +6,9 @@ const mobileNumber = process.env.BIZCHAT_ADMIN_MOBILE || '9995764088';
 const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
 const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
-const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1';
+const mockStudioHome = process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
+const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1' || mockStudioHome;
+const mockCompanySwitch = process.env.BIZCHAT_VISUAL_COMPANY_SWITCH === '1';
 const mockGroup = process.env.BIZCHAT_VISUAL_GROUP === '1';
 const mockPeople = process.env.BIZCHAT_VISUAL_PEOPLE === '1';
 const mockWorkspace = process.env.BIZCHAT_VISUAL_WORKSPACE === '1';
@@ -14,7 +16,7 @@ const mockCalendar = process.env.BIZCHAT_VISUAL_CALENDAR === '1';
 const mockCalls = process.env.BIZCHAT_VISUAL_CALLS === '1';
 const mockInbox = process.env.BIZCHAT_VISUAL_INBOX === '1';
 const mockSettings = process.env.BIZCHAT_VISUAL_SETTINGS === '1';
-const mockIncomingCall = process.env.BIZCHAT_VISUAL_INCOMING_CALL === '1';
+const mockIncomingCall = process.env.BIZCHAT_VISUAL_INCOMING_CALL === '1' || mockCompanySwitch;
 const mockVoice = process.env.BIZCHAT_VISUAL_VOICE === '1';
 const mockChatOffline = process.env.BIZCHAT_VISUAL_CHAT_OFFLINE === '1';
 const mockChat = process.env.BIZCHAT_VISUAL_CHAT === '1' || mockChatOffline || mockVoice;
@@ -31,6 +33,8 @@ try {
   const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || 390), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1,
     ...(mockStudio && { timezoneId: 'UTC', serviceWorkers: 'block' }) });
   const browserErrors = [];
+  const otherCompanyId = '11000000-0000-0000-0000-000000000000';
+  const callResponses = [];
   page.on('console', (message) => {
     const expectedMockRealtimeFailure = mockAuthenticated && message.text().includes('WebSocket connection');
     if (message.type() === 'error' && !expectedMockRealtimeFailure) browserErrors.push(message.text());
@@ -45,7 +49,7 @@ try {
     let createdMeeting = null;
     const studioAccount = { id: 'test-account', platform: 'instagram', display_name: 'Studio test', handle: 'studio.test',
       grants: [{ userId: user.id, role: 'publisher' }] };
-    const studioDestination = { ...studioAccount, id: 'test-destination', account_id: studioAccount.id, caption: 'Preview caption',
+    const studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
     if (mockStudio) await page.routeWebSocket('**/*', (socket) => socket.close());
     await page.addInitScript(({ tokenKey, companyKey, companyValue }) => {
@@ -57,8 +61,10 @@ try {
       const method = route.request().method();
       if (mockStudio && path.startsWith('/api/studio')) {
         const data = {
-          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: [], canManageMembers: false,
-            canManageCompanies: false, translationProviders: null, translationLanguages: {} },
+          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: false,
+            canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
+            translationProviders: mockStudioHome ? { openai: false, mayura: false } : null, translationLanguages: {} },
+          '/api/studio/posts': { posts: [], hasMore: false },
           '/api/studio/social-accounts': { accounts: [studioAccount] },
           '/api/studio/members': { members: [] },
           '/api/studio/post-destinations': { destinations: [studioDestination] },
@@ -84,6 +90,15 @@ try {
         await route.fulfill({ status: 200, contentType: 'audio/wav', body: voiceFixture });
         return;
       }
+      if (mockCompanySwitch && path.endsWith('/auth/switch-company')) {
+        const { companyId, password } = route.request().postDataJSON();
+        if (companyId !== otherCompanyId) throw new Error('Unexpected organization switch');
+        await route.fulfill(password === 'correct-password'
+          ? { json: { token: 'other-company-token', user: { ...user, company_id: otherCompanyId } } }
+          : { status: 403, json: { error: { code: 'company_not_available', message: 'The password is incorrect.' } } });
+        return;
+      }
+      if (mockCompanySwitch && /\/calls\/[^/]+\/(respond|end)$/.test(path)) callResponses.push(route.request().headers().authorization);
       if (mockGroup && path.endsWith('/conversations/groups') && method === 'POST') groupCreated = true;
       const group = { id: '50000000-0000-0000-0000-000000000000', group_id: '60000000-0000-0000-0000-000000000000', conversation_type: 'group', title: 'Operations', group_name: 'Operations', group_description: 'Daily coordination', member_count: 3, created_at: new Date().toISOString(), last_message_at: null };
       const body = path.endsWith('/auth/me')
@@ -122,7 +137,7 @@ try {
           : path.endsWith('/meetings')
             ? { meetings: createdMeeting ? [createdMeeting] : [] }
           : path.endsWith('/calls/incoming') && mockIncomingCall
-            ? { call: { id: '90000000-0000-0000-0000-000000000000', company_id: company.id, company_name: 'Sri Vallavan Finance', company_slug: 'finance', conversation_id: '70000000-0000-0000-0000-000000000000', group_id: null, group_name: null, created_by: colleague.id, call_type: 'audio', status: 'ringing', caller_first_name: 'Marcus', caller_last_name: 'Reeves', created_at: new Date().toISOString() } }
+            ? { call: { id: '90000000-0000-0000-0000-000000000000', company_id: mockCompanySwitch ? otherCompanyId : company.id, company_name: 'Sri Vallavan Finance', company_slug: 'finance', conversation_id: '70000000-0000-0000-0000-000000000000', group_id: null, group_name: null, created_by: colleague.id, call_type: 'audio', status: 'ringing', caller_first_name: 'Marcus', caller_last_name: 'Reeves', created_at: new Date().toISOString() } }
           : path.endsWith('/calls/incoming')
             ? { call: null }
           : path.includes('/users/') && method === 'PATCH'
@@ -150,28 +165,92 @@ try {
   }
 
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
-  if (mockStudio) {
+  if (mockStudioHome) {
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    page.setDefaultTimeout(10_000);
+    const openStudio = async () => {
+      await button('Settings').click();
+      await button('Social Media Studio').click();
+      await page.getByRole('heading', { name: 'Studio home', exact: true }).waitFor();
+    };
+    await openStudio();
+    await button('Open review queue').waitFor();
+    await page.screenshot({ path: '/tmp/nexochat-studio-home.png', fullPage: true });
+    for (const [shortcut, picker] of [['New image post', 'Choose photo'], ['New reel', 'Choose video'], ['Upload content', 'Choose photo or video']]) {
+      await button(shortcut).click();
+      await button(picker).waitFor();
+      await button('Home').click();
+    }
+    for (const [shortcut, target] of [
+      ['Open chats', page.getByRole('button', { name: 'Start new chat', exact: true })],
+      ['Start chat', page.getByRole('button', { name: 'Back to chats', exact: true })],
+      ['Call history', page.getByText('Missed', { exact: true })],
+      ['Meetings', page.getByRole('button', { name: 'Schedule new meeting', exact: true })],
+      ['Schedule meeting', page.getByLabel('Meeting title', { exact: false })],
+    ]) {
+      await button(shortcut).click();
+      await target.first().waitFor();
+      await openStudio();
+    }
+    if (browserErrors.length) throw new Error(browserErrors.join('\n'));
+    console.log('Studio Home creation and Team shortcuts passed.');
+  } else if (mockCompanySwitch) {
+    page.setDefaultTimeout(10_000);
+    const answer = page.getByLabel('Answer call', { exact: true });
+    const password = page.getByLabel('Organization password', { exact: true });
+    await answer.click();
+    await page.getByRole('heading', { name: 'Open Sri Vallavan Finance', exact: true }).waitFor();
+    await password.fill('wrong-password');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByText('The password is incorrect.', { exact: true }).waitFor();
+    await page.screenshot({ path: '/tmp/nexochat-company-switch.png', fullPage: true });
+    if (callResponses.length) throw new Error('The call was answered before the password was accepted');
+    await password.fill('correct-password');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await password.waitFor({ state: 'detached' });
+    for (let attempt = 0; attempt < 50 && !callResponses.length; attempt += 1) await page.waitForTimeout(100);
+    if (callResponses[0] !== 'Bearer other-company-token') throw new Error('The call was not answered with the new session');
+
+    await page.evaluate(() => window.localStorage.setItem('bizchat_admin_token', 'visual-check-token'));
+    await page.reload();
+    callResponses.length = 0;
+    await page.getByLabel('Decline call', { exact: true }).click();
+    await answer.waitFor({ state: 'detached' });
+    await page.waitForTimeout(3_500);
+    if (await answer.count() || await password.count() || callResponses.join() !== 'Bearer visual-check-token') throw new Error('Declining should not need the other organization password');
+    console.log('Organization switch password checks passed.');
+  } else if (mockStudio) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
     await button('Settings').click();
     await button('Social Media Studio').click();
-    await button('Ready to publish').click();
+    await page.getByRole('heading', { name: 'Studio home', exact: true }).waitFor();
+    await button('Open publishing queue').click();
+    await button('Open publication for preview.png').click();
     await button('Schedule manual posting').click();
-    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 16).replace('T', ' ');
-    await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)').fill(tomorrow);
+    const planned = new Date(Date.now() + 300_000).toISOString().slice(0, 16).replace('T', ' ');
+    await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)').fill(planned);
     await button('Save').click();
-    await page.getByText('No destinations in this view.').waitFor();
-    await button('Content calendar').click();
+    await page.getByText('Planned for', { exact: false }).waitFor();
+    await button('Plan').click();
     await page.getByText('Posting times in Asia/Riyadh').waitFor();
+    await button('Month').click();
+    await button('Week').click();
+    await button('Agenda').click();
+    const event = page.getByRole('button').filter({ hasText: 'Preview caption' });
+    if (!(await event.count())) await button('Next period').click();
+    await event.click();
     await button('Reschedule').waitFor();
     await button('Cancel schedule').click();
-    await page.getByText('No destinations in this view.').waitFor();
-    await button('Ready to publish').click();
+    await page.getByText('No posts in this period.').waitFor();
+    await button('Publish').click();
+    await button('Open publication for preview.png').click();
     await button('Record manual publication').click();
     await page.getByLabel('Live post URL').fill('https://example.com/studio-post');
     await button('Save').click();
-    await page.getByText('No destinations in this view.').waitFor();
+    await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
     await button('Publication history').click();
+    await button('Open publication for preview.png').click();
     await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Studio scheduling, cancellation and publication history passed.');
@@ -238,7 +317,8 @@ try {
     const notificationsNav = page.getByRole('button', { name: 'Open notifications' });
     await notificationsNav.waitFor();
     await notificationsNav.click();
-    await page.getByText('Recent messages', { exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Notifications', exact: true }).waitFor();
+    await page.getByRole('radio', { name: 'Unread messages (1)' }).click();
     await page.getByText('Can we review the plan today?', { exact: true }).waitFor();
     if (await page.getByText('Enable alerts', { exact: true }).count()) throw new Error('Notification settings are still visible in Recent messages');
     if (await page.getByText('Test alert', { exact: true }).count()) throw new Error('Notification test control is still visible in Recent messages');

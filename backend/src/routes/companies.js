@@ -20,6 +20,7 @@ const createSchema = z.object({
   slug: z.string().trim().min(2).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   country: z.string().trim().max(100).optional(),
   timezone: z.string().trim().min(1).max(100),
+  studioEnabled: z.boolean().default(false),
   admin: z.object({
     firstName: z.string().trim().min(1).max(100),
     lastName: z.string().trim().max(100).optional(),
@@ -38,7 +39,7 @@ const createSchema = z.object({
 
 export function createCompaniesRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.post('/', authorize('super_admin'), validate(createSchema), asyncHandler(async (request, response) => {
     const client = await db.connect();
@@ -46,10 +47,10 @@ export function createCompaniesRouter(db) {
       await client.query('BEGIN');
       const input = request.body;
       const companyResult = await client.query(
-        `INSERT INTO companies (name, slug, country, timezone)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO companies (name, slug, country, timezone, settings)
+         VALUES ($1, $2, $3, $4, CASE WHEN $5::boolean THEN '{"studioEnabled":true}'::jsonb ELSE '{}'::jsonb END)
          RETURNING id, name, slug, country, timezone, status, created_at`,
-        [input.name, input.slug, input.country ?? null, input.timezone]
+        [input.name, input.slug, input.country ?? null, input.timezone, input.studioEnabled]
       );
       const company = companyResult.rows[0];
       const passwordHash = await bcrypt.hash(input.admin.password, 12);

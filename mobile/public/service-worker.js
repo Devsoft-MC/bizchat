@@ -54,7 +54,7 @@ self.addEventListener('fetch', (event) => {
 function notificationUrl(data = {}, action = '') {
   const url = new URL('/', self.location.origin);
   url.searchParams.set('chattoNotification', '1');
-  ['companyId', 'conversationId', 'callId', 'meetingId', 'type'].forEach((key) => {
+  ['companyId', 'companyName', 'conversationId', 'callId', 'meetingId', 'type'].forEach((key) => {
     if (data[key]) url.searchParams.set(key, String(data[key]));
   });
   if (action) url.searchParams.set('notificationAction', action);

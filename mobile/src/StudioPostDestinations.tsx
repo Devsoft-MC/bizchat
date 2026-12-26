@@ -1,25 +1,47 @@
-import { useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { createElement, useEffect, useState } from 'react';
+import { Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
-  downloadStudioDestinationMedia, getStudioPostDestinations, getStudioSocialAccounts, studioPlatformLabels, updateStudioPostDestination,
+  downloadStudioDestinationMedia, getStudioPostDestinations, getStudioSocialAccounts, loadStudioDestinationMedia,
+  studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
   type StudioAccountRole, type StudioDestinationAction, type StudioPostDestination, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
+import StudioCalendar from './StudioCalendar';
 
 const labels = {
   draft: 'Draft', in_review: 'In review', changes_requested: 'Changes requested',
   approved: 'Approved', published_manually: 'Published manually',
 };
 
-const views = ['All versions', 'Ready to publish', 'Content calendar', 'Publication history'] as const;
+const views = ['All versions', 'Needs review', 'Ready to publish', 'Scheduled', 'Content calendar', 'Publication history'] as const;
+type DestinationView = typeof views[number];
+const workspaceViews = {
+  create: ['All versions'],
+  review: ['Needs review'],
+  plan: ['Content calendar'],
+  publish: ['Ready to publish', 'Scheduled', 'Publication history'],
+} as const satisfies Record<string, readonly DestinationView[]>;
 
 function localInput(date: Date) {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 16).replace('T', ' ');
 }
 
-export default function StudioPostDestinations({ token, userId, admin, revision, timezone }: {
+const postingTimeLabel = 'Posting time (YYYY-MM-DD HH:mm)';
+
+function readPostingTime(input: string) {
+  const value = input.trim();
+  const date = new Date(value.replace(' ', 'T'));
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value) || !Number.isFinite(date.getTime())
+      || localInput(date) !== value || date.getTime() <= Date.now()) {
+    throw new Error('Enter a valid future time in YYYY-MM-DD HH:mm format.');
+  }
+  return date.toISOString();
+}
+
+export default function StudioPostDestinations({ token, userId, admin, revision, timezone, section }: {
   token: string; userId: string; admin: boolean; revision: number; timezone: string;
+  section: keyof typeof workspaceViews;
 }) {
   const { theme } = useTheme();
   const [items, setItems] = useState<StudioPostDestination[]>([]);
@@ -27,8 +49,11 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [view, setView] = useState<typeof views[number]>('All versions');
+  const availableViews: readonly DestinationView[] = workspaceViews[section];
+  const [view, setView] = useState<DestinationView>(availableViews[0]);
   const [accountId, setAccountId] = useState('');
+  const [openPost, setOpenPost] = useState('');
+  const [calendarDestination, setCalendarDestination] = useState('');
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -49,53 +74,187 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   } catch {
     dateFormat = new Intl.DateTimeFormat(undefined, dateOptions);
   }
-  const visible = items.filter((item) => {
-    if (accountId && item.account_id !== accountId) return false;
+  const accountItems = items.filter((item) => !accountId || item.account_id === accountId);
+  const visible = accountItems.filter((item) => {
+    if (view === 'Needs review') return item.status === 'in_review';
     if (view === 'Ready to publish') return item.status === 'approved' && !item.scheduled_at;
-    if (view === 'Content calendar') return item.status === 'approved' && Boolean(item.scheduled_at);
+    if (view === 'Scheduled') return item.status === 'approved' && Boolean(item.scheduled_at);
     if (view === 'Publication history') return item.status === 'published_manually';
     return true;
   });
-  if (view === 'Content calendar') visible.sort((a, b) => Date.parse(a.scheduled_at!) - Date.parse(b.scheduled_at!));
+  if (view === 'Scheduled') visible.sort((a, b) => Date.parse(a.scheduled_at!) - Date.parse(b.scheduled_at!));
   if (view === 'Publication history') visible.sort((a, b) => Date.parse(b.published_at!) - Date.parse(a.published_at!));
+
+  const grouped = section === 'review' || section === 'publish';
+  const groups = new Map<string, StudioPostDestination[]>();
+  for (const item of grouped ? visible : []) {
+    const existing = groups.get(item.post_id);
+    if (existing) existing.push(item);
+    else groups.set(item.post_id, [item]);
+  }
+  function can(item: StudioPostDestination, role: StudioAccountRole) {
+    return admin || Boolean(accounts.find(({ id }) => id === item.account_id)?.grants
+      .some((grant) => grant.userId === userId && grant.role === role));
+  }
+  function reload() {
+    setRefresh((value) => value + 1);
+  }
+  function card(item: StudioPostDestination) {
+    return <DestinationCard key={`${item.id}:${item.version}`} item={item} token={token} dateFormat={dateFormat}
+      can={(role) => can(item, role)} onUpdated={reload} />;
+  }
+  const calendarItem = accountItems.find(({ id, status, scheduled_at }) =>
+    id === calendarDestination && (status === 'published_manually' || (status === 'approved' && scheduled_at)));
+  const detail = accountItems.filter(({ post_id }) => post_id === openPost);
+  const detailItems = section === 'review' ? detail.filter(({ status }) => status !== 'draft') : detail.filter(({ status }) => status === 'approved' || status === 'published_manually');
+  const batchItems = detailItems.filter((item) => section === 'review'
+    ? item.status === 'in_review' && can(item, 'approver')
+    : item.status === 'approved' && can(item, 'publisher') && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
 
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Destination versions</Text>
-      <View style={styles.actions}>
-        {views.map((label) => (
+      <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>
+        {section === 'publish' ? 'Publishing queue' : view === 'All versions' ? 'Destination versions' : view}
+      </Text>
+      {availableViews.length > 1 ? <View style={styles.actions}>
+        {availableViews.map((label) => (
           <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: view === label }}
-            style={[styles.button, { borderColor: view === label ? theme.accent : theme.border }]} onPress={() => setView(label)}>
+            style={[styles.button, { borderColor: view === label ? theme.accent : theme.border }]} onPress={() => { setView(label); setOpenPost(''); }}>
             <Text style={{ color: theme.accent }}>{label}</Text>
           </Pressable>
         ))}
-      </View>
+      </View> : null}
       {accounts.length > 1 ? (
         <View style={styles.actions}>
           {[{ id: '', label: 'All accounts' }, ...accounts.map((account) => ({
             id: account.id, label: `${studioPlatformLabels[account.platform]} · @${account.handle}`,
           }))].map(({ id, label }) => (
             <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: accountId === id }}
-              style={[styles.button, { borderColor: accountId === id ? theme.accent : theme.border }]} onPress={() => setAccountId(id)}>
+              style={[styles.button, { borderColor: accountId === id ? theme.accent : theme.border }]} onPress={() => { setAccountId(id); setOpenPost(''); setCalendarDestination(''); }}>
               <Text style={{ color: theme.accent }}>{label}</Text>
             </Pressable>
           ))}
         </View>
       ) : null}
-      {view === 'Content calendar' ? <Text style={{ color: theme.muted }}>Posting times in {dateFormat.resolvedOptions().timeZone}</Text> : null}
-      <Pressable accessibilityRole="button" disabled={loading} onPress={() => setRefresh((value) => value + 1)} style={styles.button}>
+      <Pressable accessibilityRole="button" disabled={loading} onPress={reload} style={styles.button}>
         <Text style={{ color: theme.accent }}>Refresh destinations</Text>
       </Pressable>
       {error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text> : null}
       {loading ? <Text style={{ color: theme.muted }}>Loading destinations…</Text> : null}
-      {!visible.length && !loading && !error ? <Text style={{ color: theme.muted }}>No destinations in this view.</Text> : null}
-      {visible.map((item) => (
-        <DestinationCard key={`${item.id}:${item.version}`} item={item} token={token} dateFormat={dateFormat}
-          can={(role) => admin || Boolean(accounts.find(({ id }) => id === item.account_id)?.grants.some((grant) => grant.userId === userId && grant.role === role))}
-          onUpdated={() => setRefresh((value) => value + 1)} />
-      ))}
+      {!error && view === 'Content calendar' ? (
+        <>
+          <View style={calendarItem ? styles.hidden : undefined}>
+            <StudioCalendar items={accountItems} timezone={dateFormat.resolvedOptions().timeZone} onOpen={setCalendarDestination} />
+          </View>
+          {calendarItem ? <>
+          <Pressable accessibilityRole="button" style={styles.button} onPress={() => setCalendarDestination('')}>
+            <Text style={{ color: theme.accent }}>Back to calendar</Text>
+          </Pressable>
+          {card(calendarItem)}
+          </> : null}
+        </>
+      ) : null}
+      {view !== 'Content calendar' && !visible.length && !detailItems.length && !loading && !error ? <Text style={{ color: theme.muted }}>No destinations in this view.</Text> : null}
+      {!grouped && view !== 'Content calendar' ? visible.map(card) : null}
+      {grouped && !detailItems.length ? [...groups].map(([postId, group]) => (
+        <Pressable key={postId} accessibilityRole="button" accessibilityLabel={`Open ${section === 'review' ? 'review' : 'publication'} for ${group[0].media_name}`}
+          onPress={() => setOpenPost(postId)} style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text numberOfLines={2} style={[styles.title, { color: theme.headerText }]}>{group[0].source_caption || group[0].caption || group[0].media_name}</Text>
+          <Text style={{ color: theme.muted }}>{group.length} {group.length === 1 ? 'destination' : 'destinations'} · {group.map(({ handle }) => `@${handle}`).join(', ')}</Text>
+        </Pressable>
+      )) : null}
+      {grouped && detailItems.length ? (
+        <View style={styles.section}>
+          <Pressable accessibilityRole="button" onPress={() => setOpenPost('')} style={styles.button}>
+            <Text style={{ color: theme.accent }}>{section === 'review' ? 'Back to review queue' : 'Back to publishing queue'}</Text>
+          </Pressable>
+          <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>
+            {detailItems[0].source_caption || detailItems[0].media_name}
+          </Text>
+          {Platform.OS === 'web' && section === 'review' ? <ReviewMedia key={detailItems[0].id} token={token} item={detailItems[0]} /> : null}
+          {batchItems.length > 1 && batchItems.length <= 10 && (section === 'review' || view !== 'Publication history') ? (
+            <BatchDestinationActions key={batchItems.map(({ id, version }) => `${id}:${version}`).join(',')}
+              token={token} postId={openPost} items={batchItems} review={section === 'review'} onUpdated={reload} />
+          ) : null}
+          {detailItems.map(card)}
+        </View>
+      ) : null}
     </View>
   );
+}
+
+function ReviewMedia({ token, item }: { token: string; item: StudioPostDestination }) {
+  const { theme } = useTheme();
+  const [opened, setOpened] = useState(false);
+  const [result, setResult] = useState<{ url?: string; error?: string }>({});
+  useEffect(() => {
+    if (!opened) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    loadStudioDestinationMedia(token, item, controller.signal).then((blob) => {
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setResult({ url });
+    }).catch(() => {
+      if (!controller.signal.aborted) setResult({ error: 'Unable to load the shared media.' });
+    });
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [opened, token, item]);
+  return <View style={styles.section}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: opened }} onPress={() => { setResult({}); setOpened(!opened); }}
+      style={[styles.button, { borderColor: theme.border }]}>
+      <Text style={{ color: theme.accent }}>{opened ? 'Hide shared preview' : 'Preview shared media'}</Text>
+    </Pressable>
+    {opened && result.url ? item.media_type === 'video/mp4'
+      ? createElement('video', { src: result.url, controls: true, playsInline: true, 'aria-label': item.media_name, style: { width: '100%', maxHeight: 340 } })
+      : <Image accessibilityLabel={item.media_name} source={{ uri: result.url }} resizeMode="contain" style={{ width: '100%', height: 240 }} />
+      : opened ? <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>{result.error || 'Loading media…'}</Text> : null}
+  </View>;
+}
+
+function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
+  token: string; postId: string; items: StudioPostDestination[]; review: boolean; onUpdated: () => void;
+}) {
+  const { theme } = useTheme();
+  const [input, setInput] = useState('');
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function apply() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await updateStudioDestinationBatch(token, postId, items, review
+        ? { action: 'approve' }
+        : { action: 'schedule', scheduledAt: readPostingTime(input) });
+      setOpen(false);
+      onUpdated();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to update the destinations.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+    <Text style={{ color: theme.text }}>{items.map(({ handle }) => `@${handle}`).join(', ')}</Text>
+    <Pressable accessibilityRole="button" disabled={busy} onPress={() => review ? void apply() : setOpen(!open)}
+      style={[styles.button, { borderColor: theme.accent }]}>
+      <Text style={{ color: theme.accent }}>{review ? `Approve ${items.length} destinations` : `Schedule ${items.length} destinations`}</Text>
+    </Pressable>
+    {open ? <>
+      <Text style={{ color: theme.muted }}>Enter a manual posting time in your device time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</Text>
+      <TextInput accessibilityLabel={postingTimeLabel} value={input} onChangeText={setInput} maxLength={16} editable={!busy}
+        style={[styles.input, { borderColor: theme.border, color: theme.text }]} />
+      <Pressable accessibilityRole="button" disabled={!input.trim() || busy} onPress={() => void apply()}
+        style={[styles.button, { borderColor: theme.accent, opacity: !input.trim() || busy ? 0.5 : 1 }]}>
+        <Text style={{ color: theme.accent }}>Confirm schedule</Text>
+      </Pressable>
+    </> : null}
+    {error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text> : null}
+  </View>;
 }
 
 function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
@@ -107,6 +266,7 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
   const [form, setForm] = useState<'caption' | 'note' | 'link' | 'schedule'>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [copied, setCopied] = useState(false);
   const editable = can('editor') && ['draft', 'changes_requested'].includes(item.status);
   const reviewable = can('approver') && item.status === 'in_review';
   const publishable = can('publisher') && item.status === 'approved';
@@ -127,17 +287,14 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
 
   const apply = (action: StudioDestinationAction) => void run(() => updateStudioPostDestination(token, item, action));
   function saveSchedule() {
-    const value = input.trim();
-    const date = new Date(value.replace(' ', 'T'));
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value) || !Number.isFinite(date.getTime())
-        || localInput(date) !== value || date.getTime() <= Date.now()) {
-      setMessage('Enter a valid future time in YYYY-MM-DD HH:mm format.');
-      return;
+    try {
+      apply({ action: 'schedule', scheduledAt: readPostingTime(input) });
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : 'Invalid posting time.');
     }
-    apply({ action: 'schedule', scheduledAt: date.toISOString() });
   }
   const inputLabel = form === 'caption' ? 'Destination caption'
-    : form === 'note' ? 'Review note' : form === 'schedule' ? 'Posting time (YYYY-MM-DD HH:mm)' : 'Live post URL';
+    : form === 'note' ? 'Review note' : form === 'schedule' ? postingTimeLabel : 'Live post URL';
   const action = (label: string, onPress: () => void, disabled = busy) => (
     <Pressable accessibilityRole="button" disabled={disabled} style={[styles.button, { borderColor: theme.border, opacity: disabled ? 0.5 : 1 }]} onPress={onPress}>
       <Text style={{ color: theme.accent }}>{label}</Text>
@@ -155,7 +312,7 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
       {item.live_url ? <Text selectable style={{ color: theme.accent }}>{item.live_url}</Text> : null}
       {publishable ? <Text style={{ color: theme.muted }}>Use the caption and media to post on this account, then record the live link here.</Text> : null}
       <View style={styles.actions}>
-        {Platform.OS === 'web' ? action('Download media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
+        {Platform.OS === 'web' && form !== 'link' ? action('Download media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
         {editable ? action('Edit caption', () => { setForm('caption'); setInput(item.caption); }) : null}
         {editable ? action('Submit destination', () => apply({ action: 'submit' }), busy || Boolean(form)) : null}
         {reviewable ? action('Approve destination', () => apply({ action: 'approve' }), busy || Boolean(form)) : null}
@@ -165,10 +322,17 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
           setInput(item.scheduled_at ? localInput(new Date(item.scheduled_at)) : '');
         }) : null}
         {publishable && item.scheduled_at ? action('Cancel schedule', () => apply({ action: 'cancel_schedule' }), busy || Boolean(form)) : null}
-        {publishable ? action('Record manual publication', () => { setForm('link'); setInput(''); }) : null}
+        {publishable && form !== 'link' ? action('Record manual publication', () => { setForm('link'); setInput(''); setCopied(false); }) : null}
       </View>
       {form ? (
         <View style={styles.section}>
+          {form === 'link' ? <>
+            <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Publish manually to @{item.handle}</Text>
+            {Platform.OS === 'web' ? action('Download approved media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
+            {Platform.OS === 'web' && item.caption && typeof navigator !== 'undefined' && navigator.clipboard ? action(copied ? 'Caption copied' : 'Copy approved caption',
+              () => void run(async () => { await navigator.clipboard.writeText(item.caption); setCopied(true); }, false)) : null}
+            <Text style={{ color: theme.muted }}>Upload the approved media and caption on {studioPlatformLabels[item.platform]}, then paste the published post link.</Text>
+          </> : null}
           <Text style={{ color: theme.text }}>{inputLabel}</Text>
           {form === 'schedule' ? <Text style={{ color: theme.muted }}>Enter the time in your device time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</Text> : null}
           <TextInput accessibilityLabel={inputLabel}
@@ -190,6 +354,7 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
 }
 
 const styles = StyleSheet.create({
+  hidden: { display: 'none' },
   section: { gap: 10 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   card: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 },

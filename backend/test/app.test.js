@@ -11,10 +11,27 @@ process.env.JWT_SECRET ??= 'test_secret_at_least_16_chars';
 process.env.CHAT_UPLOAD_DIR ??= '/tmp/bizchat-test-uploads';
 process.env.PROFILE_PHOTO_DIR ??= '/tmp/bizchat-test-profile-photos';
 
-const { createApp } = await import('../src/app.js');
+const { createApp: createRealApp } = await import('../src/app.js');
 const { env } = await import('../src/config/env.js');
 const { createRoomToken } = await import('../src/lib/livekit.js');
 const { normalizeMobileNumber } = await import('../src/lib/phone-number.js');
+
+const sessionRoles = new Map();
+
+function signToken(claims, ...options) {
+  sessionRoles.set(claims.sub, claims.role);
+  return jwt.sign(claims, ...options);
+}
+
+// Signed-in test users are active; account-security.test.js covers revoked sessions.
+function createApp(db) {
+  return createRealApp({
+    ...db,
+    query: (sql, values) => /^SELECT u\.role\s+FROM users u JOIN companies c/.test(sql)
+      ? { rows: [{ role: sessionRoles.get(values[0]) }] }
+      : db.query(sql, values)
+  });
+}
 
 function fakeDb(query = async () => ({ rows: [] })) {
   return { query };
@@ -126,22 +143,27 @@ test('signed-in users can switch only to an active company linked by mobile or e
     company_name: 'iCON Systems',
     company_slug: 'icon',
     company_status: 'active',
-    password_hash: 'not-returned',
+    password_hash: await bcrypt.hash('target-password', 4),
   };
-  const token = jwt.sign({ sub: sourceUserId, companyId: sourceCompanyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: sourceUserId, companyId: sourceCompanyId, role: 'user' }, env.JWT_SECRET);
   const db = fakeDb(async (sql) => {
     if (sql.includes('WITH source_user AS')) return { rows: [targetUser] };
     return { rows: [] };
   });
 
-  const response = await request(createApp(db))
+  const app = createApp(db);
+  const switchCompany = (password) => request(app)
     .post('/api/auth/switch-company')
     .set('Authorization', `Bearer ${token}`)
-    .send({ companyId: targetCompanyId });
+    .send({ companyId: targetCompanyId, password });
+  assert.equal((await switchCompany()).body.error.code, 'password_required');
+  assert.equal((await switchCompany('wrong-password')).status, 403);
+  const response = await switchCompany('target-password');
 
   assert.equal(response.status, 200);
   assert.equal(response.body.user.company_id, targetCompanyId);
   assert.equal(response.body.user.company_slug, 'icon');
+  assert.equal(response.body.user.password_hash, undefined);
   const claims = jwt.verify(response.body.token, env.JWT_SECRET);
   assert.equal(claims.sub, targetUser.id);
   assert.equal(claims.companyId, targetCompanyId);
@@ -155,7 +177,7 @@ test('protected routes require a bearer token', async () => {
 
 test('company data is scoped to the company in the token', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
-  const token = jwt.sign({ sub: 'user-id', companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: 'user-id', companyId, role: 'user' }, env.JWT_SECRET);
   let queryValues;
   const db = fakeDb(async (_sql, values) => {
     queryValues = values;
@@ -171,7 +193,7 @@ test('company data is scoped to the company in the token', async () => {
 
 test('only super admins can create another company', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
-  const token = jwt.sign({ sub: 'company-admin-id', companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const token = signToken({ sub: 'company-admin-id', companyId, role: 'company_admin' }, env.JWT_SECRET);
   const response = await request(createApp(fakeDb()))
     .post('/api/companies')
     .set('Authorization', `Bearer ${token}`)
@@ -185,7 +207,7 @@ test('company administrators can assign a normal user as company admin', async (
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const adminId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const userId = '58206e63-d140-4d66-882f-e62d9ce3e450';
-  const token = jwt.sign({ sub: adminId, companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const token = signToken({ sub: adminId, companyId, role: 'company_admin' }, env.JWT_SECRET);
   const client = {
     async query(sql) {
       if (sql.includes('SELECT id, role FROM users')) return { rows: [{ id: userId, role: 'user' }] };
@@ -209,7 +231,7 @@ test('company administrators can delete another normal user but not themselves',
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const adminId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const userId = '58206e63-d140-4d66-882f-e62d9ce3e450';
-  const token = jwt.sign({ sub: adminId, companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const token = signToken({ sub: adminId, companyId, role: 'company_admin' }, env.JWT_SECRET);
   let deactivated = false;
   let devicesRevoked = false;
   const db = fakeDb(async (sql) => {
@@ -237,7 +259,7 @@ test('company administrators can delete another normal user but not themselves',
 test('users can upload only their own company-scoped profile photo', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let updatedValues;
   const db = fakeDb(async (sql, values) => {
     if (sql.includes('SELECT id, profile_photo_url')) return { rows: [{ id: userId, profile_photo_url: null }] };
@@ -266,7 +288,7 @@ test('direct-chat messages are hidden from users who are not recipients', async 
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const outsiderId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
-  const token = jwt.sign({ sub: outsiderId, companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const token = signToken({ sub: outsiderId, companyId, role: 'company_admin' }, env.JWT_SECRET);
   let messageQueryReached = false;
   const db = fakeDb(async (sql, values) => {
     if (sql.includes('FROM messages')) messageQueryReached = true;
@@ -289,7 +311,7 @@ test('conversation recipients can upload a private attachment', async () => {
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
   const attachmentId = '55ac614f-a519-4755-93d1-5d5e638c1d38';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let statusSql;
   const client = {
     async query(sql) {
@@ -326,7 +348,7 @@ test('conversation recipients can send a private voice message', async () => {
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
   const attachmentId = '55ac614f-a519-4755-93d1-5d5e638c1d38';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let messageValues;
   let attachmentValues;
   const client = {
@@ -368,7 +390,7 @@ test('mark-read updates only the signed-in recipient conversation state', async 
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let updateValues;
   let queryNumber = 0;
   const db = fakeDb(async (_sql, values) => {
@@ -392,7 +414,7 @@ test('mark-delivered advances only sent messages for the signed-in recipient', a
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const senderId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let updateSql;
   let updateValues;
   let queryNumber = 0;
@@ -421,7 +443,7 @@ test('conversation members can forward voice messages with their attachments', a
   const targetConversationId = '6b99ca34-48b5-4bbf-8910-3948db41c991';
   const sourceMessageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
   const forwardedMessageId = '94cff65f-8b07-4872-99c7-a42850621b1e';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let attachmentCopyValues;
   const client = {
     async query(sql, values) {
@@ -465,7 +487,7 @@ test('users cannot delete messages sent by another conversation member', async (
   const otherUserId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   const db = fakeDb(async (sql) => {
     if (sql.includes('FROM conversations c')) return { rows: [{ id: conversationId }] };
     if (sql.includes('SELECT id, sender_id')) return { rows: [{ id: messageId, sender_id: otherUserId }] };
@@ -485,7 +507,7 @@ test('message senders can soft-delete their own message and refresh the conversa
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const messageId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let deleteValues;
   let conversationRefreshSql;
   const client = {
@@ -522,7 +544,7 @@ test('users can create a private group conversation with active company colleagu
   const memberId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
   const groupId = '55ac614f-a519-4755-93d1-5d5e638c1d38';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   const client = {
     async query(sql) {
       if (sql.includes('SELECT id FROM users')) return { rows: [{ id: userId }, { id: memberId }] };
@@ -547,7 +569,7 @@ test('users can create a private group conversation with active company colleagu
 test('authenticated users can register a push token for their device', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let insertValues;
   const db = fakeDb(async (sql, values) => {
     if (sql.startsWith('UPDATE user_devices')) return { rows: [] };
@@ -569,7 +591,7 @@ test('authenticated users can revoke their own device push token', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const pushToken = 'fcm-token-with-enough-characters';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let updateValues;
   const db = fakeDb(async (_sql, values) => {
     updateValues = values;
@@ -583,14 +605,14 @@ test('authenticated users can revoke their own device push token', async () => {
 
   assert.equal(response.status, 200);
   assert.equal(response.body.revoked, true);
-  assert.deepEqual(updateValues, [userId, companyId, pushToken]);
+  assert.deepEqual(updateValues, [pushToken]);
 });
 
 test('users can register public encryption keys only for their own active device', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const deviceId = '58206e63-d140-4d66-882f-e62d9ce3e450';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let bundleValues;
   let prekeyValues;
   const client = {
@@ -632,7 +654,7 @@ test('users cannot register encryption keys for another device', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const deviceId = '58206e63-d140-4d66-882f-e62d9ce3e450';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   const client = {
     async query(sql) {
       if (sql.includes('SELECT id FROM user_devices')) return { rows: [] };
@@ -662,7 +684,7 @@ test('users cannot start a call outside their direct conversation', async () => 
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const participantId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
-  const token = jwt.sign({ sub: userId, companyId, role: 'company_admin' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'company_admin' }, env.JWT_SECRET);
   let membershipValues;
   const db = fakeDb(async (_sql, values) => {
     membershipValues = values;
@@ -685,7 +707,7 @@ test('users can start a call without an ambiguous PostgreSQL call-type parameter
   const participantId = '93fced7f-83eb-4bb9-90c6-1095f0761fb8';
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const callId = 'f60b14a4-a95f-46bb-95cf-8ec0f385ea9b';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let eventQuery;
   const client = {
     async query(sql) {
@@ -722,7 +744,7 @@ test('group calls invite every active group conversation member', async () => {
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const groupId = '004c8766-31f7-42bd-8c4a-5c7542019f0b';
   const callId = 'f60b14a4-a95f-46bb-95cf-8ec0f385ea9b';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let participantValues;
   const client = {
     async query(sql, values) {
@@ -753,7 +775,7 @@ test('starting a new call replaces an abandoned active call between the same use
   const conversationId = '27a87832-8c4f-4971-843a-a92de1149263';
   const abandonedCallId = '190c2c72-dc3b-4f47-a761-08cfec1d55c8';
   const nextCallId = 'f60b14a4-a95f-46bb-95cf-8ec0f385ea9b';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let replacementValues;
   const client = {
     async query(sql, values) {
@@ -789,7 +811,7 @@ test('users can end a call without ambiguous PostgreSQL status or reason values'
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const callId = 'f60b14a4-a95f-46bb-95cf-8ec0f385ea9b';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let updateQuery;
   let eventQuery;
   let ended = false;
@@ -822,7 +844,7 @@ test('users can create a company-scoped meeting with active participants', async
   const organizerId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const participantId = '58206e63-d140-4d66-882f-e62d9ce3e450';
   const meetingId = '68206e63-d140-4d66-882f-e62d9ce3e451';
-  const token = jwt.sign({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
   const startsAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const meeting = {
     id: meetingId,
@@ -852,19 +874,20 @@ test('users can create a company-scoped meeting with active participants', async
   const response = await request(createApp(db))
     .post('/api/meetings')
     .set('Authorization', `Bearer ${token}`)
-    .send({ title: 'Product review', startsAt, durationMinutes: 30, notes: 'Review milestone', participantIds: [participantId] });
+    .send({ title: 'Product review', startsAt, durationMinutes: 30, notes: 'Review milestone', joinUrl: 'https://example.com/meeting', participantIds: [participantId] });
 
   assert.equal(response.status, 201);
   assert.equal(response.body.meeting.title, 'Product review');
   assert.equal(response.body.meeting.participants[0].id, participantId);
   assert.equal(insertValues[0][1], companyId);
   assert.equal(insertValues[0][2], organizerId);
+  assert.equal(insertValues[0][7], 'https://example.com/meeting');
 });
 
 test('meeting creation rejects the organizer as a participant', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const organizerId = '6975b187-ad72-42df-bb73-85ea968c5722';
-  const token = jwt.sign({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
   const response = await request(createApp(fakeDb()))
     .post('/api/meetings')
     .set('Authorization', `Bearer ${token}`)
@@ -878,7 +901,7 @@ test('meeting organizers can update meeting details and participants', async () 
   const organizerId = '6975b187-ad72-42df-bb73-85ea968c5722';
   const participantId = '58206e63-d140-4d66-882f-e62d9ce3e450';
   const meetingId = '68206e63-d140-4d66-882f-e62d9ce3e451';
-  const token = jwt.sign({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: organizerId, companyId, role: 'user' }, env.JWT_SECRET);
   const startsAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
   let updateValues;
   const updatedMeeting = {
@@ -912,13 +935,13 @@ test('meeting organizers can update meeting details and participants', async () 
   assert.equal(response.status, 200);
   assert.equal(response.body.meeting.title, 'Updated product review');
   assert.deepEqual(updateValues.slice(0, 3), [meetingId, companyId, organizerId]);
-  assert.deepEqual(updateValues.slice(3), ['Updated product review', startsAt, 45, 'Updated agenda']);
+  assert.deepEqual(updateValues.slice(3), ['Updated product review', startsAt, 45, 'Updated agenda', false, null]);
 });
 
 test('meeting lists are scoped to the signed-in organizer or participant', async () => {
   const companyId = '9ed485e6-054f-4c3f-8d98-0b0f55662d72';
   const userId = '6975b187-ad72-42df-bb73-85ea968c5722';
-  const token = jwt.sign({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
+  const token = signToken({ sub: userId, companyId, role: 'user' }, env.JWT_SECRET);
   let queryValues;
   const db = fakeDb(async (sql, values) => {
     if (sql.includes('ORDER BY meeting.starts_at ASC')) {

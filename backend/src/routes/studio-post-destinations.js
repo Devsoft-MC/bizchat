@@ -6,14 +6,25 @@ import { validate } from '../middleware/validate.js';
 const destinationParams = z.object({ destinationId: z.string().uuid() });
 const caption = z.string().trim().max(2200);
 const version = z.number().int().positive().max(2147483646);
+const futureTimestamp = z.iso.datetime({ offset: true })
+  .refine((value) => Date.parse(value) > Date.now(), 'Choose a future posting time');
+const batchFields = {
+  postId: z.string().uuid(),
+  destinations: z.array(z.object({
+    id: z.string().uuid().transform((id) => id.toLowerCase()), version,
+  })).min(2).max(10).refine((items) => new Set(items.map(({ id }) => id)).size === items.length)
+};
+const batchInput = z.discriminatedUnion('action', [
+  z.object({ ...batchFields, action: z.literal('approve') }),
+  z.object({ ...batchFields, action: z.literal('schedule'), scheduledAt: futureTimestamp })
+]);
 const createInput = z.object({ postId: z.string().uuid(), accountId: z.string().uuid(), caption });
 const actionInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('edit'), version, caption }),
   z.object({ action: z.literal('submit'), version }),
   z.object({ action: z.literal('approve'), version }),
   z.object({ action: z.literal('request_changes'), version, note: z.string().trim().min(1).max(1000) }),
-  z.object({ action: z.literal('schedule'), version, scheduledAt: z.iso.datetime({ offset: true })
-    .refine((value) => Date.parse(value) > Date.now(), 'Choose a future posting time') }),
+  z.object({ action: z.literal('schedule'), version, scheduledAt: futureTimestamp }),
   z.object({ action: z.literal('cancel_schedule'), version }),
   z.object({ action: z.literal('publish_manually'), version, liveUrl: z.string().trim().max(2048).url().refine((value) => {
     try {
@@ -63,7 +74,13 @@ export function addStudioPostDestinationRoutes(router, db) {
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
       `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url,
-              d.scheduled_at, d.published_at,
+              d.scheduled_at, d.published_at, p.caption AS source_caption, p.created_by,
+              d.updated_at,
+              ($3::boolean OR EXISTS (
+                SELECT 1 FROM studio_social_account_roles reviewer
+                WHERE reviewer.company_id = d.company_id AND reviewer.account_id = d.account_id
+                  AND reviewer.user_id = $2 AND reviewer.role = 'approver'
+              )) AS can_approve,
               a.platform, a.display_name, a.handle, p.media_name, p.media_type
        FROM studio_post_destinations d
        JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
@@ -114,6 +131,33 @@ export function addStudioPostDestinationRoutes(router, db) {
     );
     if (!post) throw notFound('Destination media not found');
     response.type(post.media_type).send(post.media);
+  }));
+
+  router.patch('/post-destinations/batch', validate(batchInput), asyncHandler(async (request, response) => {
+    const { action, postId, destinations, scheduledAt } = request.body;
+    const config = actions[action];
+    const params = [
+      request.studio.id, postId, request.auth.sub, request.studio.role === 'company_admin',
+      config.role, JSON.stringify(destinations), config.statuses,
+    ];
+    if (scheduledAt !== undefined) params.push(scheduledAt);
+    const { rows } = await db.query(
+      `WITH eligible AS MATERIALIZED (
+         SELECT d.id FROM studio_post_destinations d
+         JOIN jsonb_to_recordset($6::jsonb) AS target(id uuid, version integer)
+           ON d.id = target.id AND d.version = target.version
+         WHERE d.company_id = $1 AND d.post_id = $2 AND ${permission}
+           AND d.status = ANY($7::text[]) AND ${config.condition ?? 'TRUE'}
+         ORDER BY d.id FOR UPDATE OF d
+       )
+       UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
+       WHERE d.id IN (SELECT id FROM eligible)
+         AND (SELECT count(*) FROM eligible) = jsonb_array_length($6::jsonb)
+       RETURNING d.id`,
+      params
+    );
+    if (!rows.length) throw new AppError(409, 'studio_destination_state', 'One or more destinations changed or are unavailable. Refresh and try again.');
+    response.json({ ids: rows.map(({ id }) => id) });
   }));
 
   router.patch('/post-destinations/:destinationId', validate(destinationParams, 'params'), validate(actionInput), asyncHandler(async (request, response) => {

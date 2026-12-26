@@ -11,10 +11,16 @@ const createSchema = z.object({
   parentDepartmentId: z.string().uuid().optional(),
   managerUserId: z.string().uuid().optional()
 });
+const departmentParams = z.object({ id: z.string().uuid() });
+const editSchema = z.object({
+  name: z.string().trim().min(2).max(150),
+  description: z.string().trim().max(1000).nullable(),
+  status: z.enum(['active', 'inactive'])
+});
 
 export function createDepartmentsRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.get('/', asyncHandler(async (request, response) => {
     const result = await db.query(
@@ -38,7 +44,18 @@ export function createDepartmentsRouter(db) {
     response.status(201).json({ department: result.rows[0] });
   }));
 
-  router.delete('/:id', authorize('super_admin', 'company_admin'), validate(z.object({ id: z.string().uuid() }), 'params'), asyncHandler(async (request, response) => {
+  router.patch('/:id', authorize('super_admin', 'company_admin'), validate(departmentParams, 'params'), validate(editSchema), asyncHandler(async (request, response) => {
+    const { name, description, status } = request.body;
+    const result = await db.query(
+      `UPDATE departments SET name = $3, description = $4, status = $5, updated_at = now()
+       WHERE id = $1 AND company_id = $2 RETURNING id, name, description, status, updated_at`,
+      [request.params.id, request.auth.companyId, name, description, status]
+    );
+    if (!result.rows[0]) throw notFound('Department not found');
+    response.json({ department: result.rows[0] });
+  }));
+
+  router.delete('/:id', authorize('super_admin', 'company_admin'), validate(departmentParams, 'params'), asyncHandler(async (request, response) => {
     const result = await db.query(
       `UPDATE departments SET status = 'inactive', updated_at = now()
        WHERE id = $1 AND company_id = $2 RETURNING id, name, status, updated_at`,

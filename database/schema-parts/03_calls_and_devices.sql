@@ -44,6 +44,7 @@ CREATE TABLE meetings (
   starts_at TIMESTAMPTZ NOT NULL,
   duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 5 AND 480),
   notes TEXT NOT NULL DEFAULT '',
+  join_url TEXT CHECK (char_length(join_url) <= 2048),
   status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'cancelled', 'completed')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()

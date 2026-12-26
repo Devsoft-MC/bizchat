@@ -37,6 +37,7 @@ CREATE TABLE users (
     CHECK (studio_roles <@ ARRAY['editor', 'approver']::TEXT[]
       AND array_position(studio_roles, NULL) IS NULL),
   profile_photo_url TEXT,
+  account_link_id UUID,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'suspended')),
   last_login_at TIMESTAMPTZ,
   last_seen_at TIMESTAMPTZ,
@@ -226,6 +227,7 @@ CREATE TABLE meetings (
   starts_at TIMESTAMPTZ NOT NULL,
   duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 5 AND 480),
   notes TEXT NOT NULL DEFAULT '',
+  join_url TEXT CHECK (char_length(join_url) <= 2048),
   status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'cancelled', 'completed')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -436,6 +438,7 @@ CREATE TABLE audit_logs (
 CREATE INDEX idx_users_company_status ON users(company_id, status);
 CREATE INDEX idx_users_company_employee_code ON users(company_id, employee_code);
 CREATE INDEX idx_users_company_mobile_number ON users(company_id, mobile_number);
+CREATE INDEX idx_users_account_link_id ON users(account_link_id) WHERE account_link_id IS NOT NULL;
 CREATE INDEX idx_departments_company_manager ON departments(company_id, manager_user_id);
 CREATE INDEX idx_groups_company_department_status ON groups(company_id, department_id, status);
 CREATE INDEX idx_group_members_group_user ON group_members(group_id, user_id);

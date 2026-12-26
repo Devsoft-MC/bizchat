@@ -84,7 +84,7 @@ async function parseMultipartFile(request) {
 
 async function requireMembership(db, conversationId, auth) {
   const result = await db.query(
-    `SELECT c.id
+    `SELECT c.id, c.conversation_type
      FROM conversations c
      JOIN conversation_members requester
        ON requester.conversation_id = c.id
@@ -101,6 +101,7 @@ async function requireMembership(db, conversationId, auth) {
     [conversationId, auth.companyId, auth.sub]
   );
   if (!result.rows[0]) throw notFound('Conversation not found');
+  return result.rows[0];
 }
 
 async function notifyConversationRecipients(db, { companyId, conversationId, senderId, message }) {
@@ -175,7 +176,7 @@ function emitConversationUpdate(request, userIds, event, payload) {
 
 export function createConversationsRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.get('/', asyncHandler(async (request, response) => {
     const result = await db.query(
@@ -334,7 +335,7 @@ export function createConversationsRouter(db) {
   }));
 
   router.get('/:id/messages', validate(idParamsSchema, 'params'), asyncHandler(async (request, response) => {
-    await requireMembership(db, request.params.id, request.auth);
+    const membership = await requireMembership(db, request.params.id, request.auth);
     const result = await db.query(
       `SELECT m.id, m.conversation_id, m.sender_id, m.message_type, m.content, m.metadata,
               m.edited_at, m.created_at,
@@ -349,6 +350,18 @@ export function createConversationsRouter(db) {
                 WHERE recipient_status.message_id = m.id
                   AND recipient_status.user_id <> m.sender_id
               ), 'sent') ELSE NULL END AS delivery_status,
+              CASE WHEN $4::boolean AND m.sender_id = $3 THEN (
+                SELECT jsonb_build_object(
+                  'total', count(*),
+                  'delivered', count(*) FILTER (WHERE receipt.status IN ('delivered', 'read')),
+                  'readBy', COALESCE(jsonb_agg(concat_ws(' ', recipient.first_name, recipient.last_name)
+                    ORDER BY recipient.first_name, recipient.last_name, recipient.id)
+                    FILTER (WHERE receipt.status = 'read'), '[]'::jsonb)
+                )
+                FROM message_statuses receipt
+                JOIN users recipient ON recipient.id = receipt.user_id AND recipient.company_id = m.company_id
+                WHERE receipt.message_id = m.id AND receipt.user_id <> m.sender_id
+              ) END AS group_receipts,
               COALESCE(jsonb_agg(jsonb_build_object(
                 'id', a.id, 'file_name', a.file_name, 'mime_type', a.mime_type, 'file_size', a.file_size
               )) FILTER (WHERE a.id IS NOT NULL), '[]'::jsonb) AS attachments
@@ -359,7 +372,7 @@ export function createConversationsRouter(db) {
        GROUP BY m.id, u.id
        ORDER BY m.created_at ASC
        LIMIT 200`,
-      [request.params.id, request.auth.companyId, request.auth.sub]
+      [request.params.id, request.auth.companyId, request.auth.sub, membership.conversation_type === 'group']
     );
     response.json({ messages: result.rows });
   }));

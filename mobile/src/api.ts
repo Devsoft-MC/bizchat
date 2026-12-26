@@ -115,10 +115,17 @@ export async function selectLoginCompany(selectionToken: string, companyId: stri
   });
 }
 
-export async function switchCompany(token: string, companyId: string) {
+export async function switchCompany(token: string, companyId: string, password: string) {
   return apiRequest<{ token: string; user: User }>('/auth/switch-company', {
     method: 'POST',
-    body: JSON.stringify({ companyId }),
+    body: JSON.stringify({ companyId, password }),
+  }, token);
+}
+
+export async function linkAccount(token: string, otherToken: string) {
+  return apiRequest<{ linked: boolean }>('/auth/link-account', {
+    method: 'POST',
+    body: JSON.stringify({ otherToken }),
   }, token);
 }
 
@@ -160,7 +167,7 @@ export async function getMeetings(token: string) {
   return result.meetings;
 }
 
-export async function createMeeting(token: string, input: { title: string; startsAt: string; durationMinutes: number; notes: string; participantIds: string[] }) {
+export async function createMeeting(token: string, input: { title: string; startsAt: string; durationMinutes: number; notes: string; joinUrl?: string | null; participantIds: string[] }) {
   const result = await apiRequest<{ meeting: Meeting }>('/meetings', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -168,7 +175,7 @@ export async function createMeeting(token: string, input: { title: string; start
   return result.meeting;
 }
 
-export async function updateMeeting(token: string, meetingId: string, input: { title: string; startsAt: string; durationMinutes: number; notes: string; participantIds: string[] }) {
+export async function updateMeeting(token: string, meetingId: string, input: { title: string; startsAt: string; durationMinutes: number; notes: string; joinUrl?: string | null; participantIds: string[] }) {
   const result = await apiRequest<{ meeting: Meeting }>(`/meetings/${meetingId}`, {
     method: 'PUT',
     body: JSON.stringify(input),
@@ -221,6 +228,17 @@ export async function getDepartments(token: string) {
   return result.departments;
 }
 
+export function saveDepartment(token: string, input: Pick<Department, 'name' | 'description' | 'status'>, id?: string) {
+  return apiRequest<{ department: Department }>(id ? `/departments/${id}` : '/departments', {
+    method: id ? 'PATCH' : 'POST',
+    body: JSON.stringify(id ? input : { name: input.name, description: input.description ?? undefined }),
+  }, token);
+}
+
+export function removeProfilePhoto(token: string) {
+  return apiRequest<{ user: { id: string; profile_photo_url: null } }>('/users/me/photo', { method: 'DELETE' }, token);
+}
+
 export async function getCurrentCompany(token: string) {
   const result = await apiRequest<{ company: Company }>('/companies/current', {}, token);
   return result.company;
@@ -261,7 +279,7 @@ export type StudioTranslationProvider = 'openai' | 'mayura';
 export type StudioTranslationResult =
   | { provider: StudioTranslationProvider; status: 'ok'; model: string; translation: string }
   | { provider: StudioTranslationProvider; status: 'unconfigured' | 'unavailable' | 'unsupported' };
-export type StudioCompany = { id: string; name: string; slug?: string; enabled: boolean };
+export type StudioCompany = { id: string; name: string; slug?: string; enabled: boolean; timezone?: string; staff_count?: number; admin_name?: string | null };
 export type StudioMember = {
   id: string;
   first_name: string;
@@ -272,16 +290,22 @@ export type StudioMember = {
 };
 
 export function getStudioAccess(token: string) {
-  return apiRequest<{
+  return apiRequest<StudioAccess>('/studio', {}, token);
+}
+
+export type StudioAccess = {
     company: StudioCompany & { timezone: string };
     userId: string;
     roles: StudioRole[];
     canManageCompanies: boolean;
     canManageMembers: boolean;
+    canAccessWorkspace: boolean;
+    canCreate: boolean;
+    canReview: boolean;
+    canPublish: boolean;
     translationLanguages: Record<string, string>;
     translationProviders: Record<StudioTranslationProvider, boolean> | null;
-  }>('/studio', {}, token);
-}
+};
 
 export type StudioPost = {
   id: string;
@@ -303,6 +327,10 @@ export type StudioPostDestination = {
   display_name: string;
   handle: string;
   caption: string;
+  source_caption?: string;
+  created_by?: string | null;
+  updated_at?: string;
+  can_approve?: boolean;
   media_name: string;
   media_type: StudioPost['media_type'];
   status: StudioPost['status'] | 'published_manually';
@@ -337,12 +365,24 @@ export function updateStudioPostDestination(token: string, destination: StudioPo
   }, token);
 }
 
-export async function downloadStudioDestinationMedia(token: string, destination: StudioPostDestination) {
+export function updateStudioDestinationBatch(token: string, postId: string, destinations: StudioPostDestination[],
+  action: { action: 'approve' } | { action: 'schedule'; scheduledAt: string }) {
+  return apiRequest<{ ids: string[] }>('/studio/post-destinations/batch', {
+    method: 'PATCH',
+    body: JSON.stringify({ ...action, postId, destinations: destinations.map(({ id, version }) => ({ id, version })) }),
+  }, token);
+}
+
+export async function loadStudioDestinationMedia(token: string, destination: StudioPostDestination, signal?: AbortSignal) {
   const response = await fetch(`${API_URL}/studio/post-destinations/${destination.id}/media`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${token}` }, signal,
   });
-  if (!response.ok) throw new ApiError('Unable to download this destination’s media.', response.status);
-  const url = URL.createObjectURL(await response.blob());
+  if (!response.ok) throw new ApiError('Unable to load this destination’s media.', response.status);
+  return response.blob();
+}
+
+export async function downloadStudioDestinationMedia(token: string, destination: StudioPostDestination) {
+  const url = URL.createObjectURL(await loadStudioDestinationMedia(token, destination));
   const link = document.createElement('a');
   link.href = url;
   link.download = destination.media_name;
@@ -355,10 +395,15 @@ export function getStudioPosts(token: string, before?: StudioPost) {
   return apiRequest<{ posts: StudioPost[]; hasMore: boolean }>(`/studio/posts${query}`, {}, token);
 }
 
-export async function saveStudioPost(token: string, caption: string, file?: File, id?: string) {
+export async function saveStudioPost(token: string, caption: string, file?: File, id?: string, destinationBatch?: {
+  destinations: { accountId: string; caption: string }[];
+  submit: boolean;
+  version?: string;
+}) {
   const body = new FormData();
   body.append('caption', caption);
   if (file) body.append('media', file, file.name);
+  if (destinationBatch) body.append('destinationBatch', JSON.stringify(destinationBatch));
   const response = await fetch(`${API_URL}/studio/posts${id ? `/${id}` : ''}`, {
     method: id ? 'PUT' : 'POST', headers: { Authorization: `Bearer ${token}` }, body,
   });
@@ -448,6 +493,7 @@ export async function createCompany(token: string, input: NewCompanyInput) {
       ...(input.country.trim() && { country: input.country.trim() }),
       timezone: input.timezone.trim(),
       departments: input.departments,
+      studioEnabled: input.studioEnabled ?? false,
       admin: {
         firstName: admin.firstName.trim(),
         ...(admin.lastName.trim() && { lastName: admin.lastName.trim() }),

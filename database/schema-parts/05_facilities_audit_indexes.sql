@@ -68,6 +68,7 @@ CREATE TABLE audit_logs (
 CREATE INDEX idx_users_company_status ON users(company_id, status);
 CREATE INDEX idx_users_company_employee_code ON users(company_id, employee_code);
 CREATE INDEX idx_users_company_mobile_number ON users(company_id, mobile_number);
+CREATE INDEX idx_users_account_link_id ON users(account_link_id) WHERE account_link_id IS NOT NULL;
 CREATE INDEX idx_departments_company_manager ON departments(company_id, manager_user_id);
 CREATE INDEX idx_groups_company_department_status ON groups(company_id, department_id, status);
 CREATE INDEX idx_group_members_group_user ON group_members(group_id, user_id);

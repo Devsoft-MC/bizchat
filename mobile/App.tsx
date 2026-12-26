@@ -39,7 +39,6 @@ import {
   Square,
   Sun,
   Trash2,
-  UserCheck,
   UserPlus,
   Users,
   UserX,
@@ -54,12 +53,14 @@ import {
   Image,
   Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   useWindowDimensions,
@@ -68,7 +69,10 @@ import {
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import CallRoom from './src/CallRoom';
 import StudioScreen from './src/StudioScreen';
-import { getStudioAccess, getStudioSocialAccounts } from './src/api';
+import DepartmentManagement from './src/DepartmentManagement';
+import StudioMemberAccess from './src/StudioMemberAccess';
+import type { TeamShortcut } from './src/StudioHome';
+import { getStudioAccess, getStudioSocialAccounts, linkAccount, removeProfilePhoto, updateUserStatus } from './src/api';
 import { IncomingRingtone, RINGTONE_OPTIONS, RingtonePreview, stopCallToneAudio, type RingtoneId } from './src/CallTone';
 import { ApiError, changeUserPassword, createCompany, createGroupConversation, createMeeting, createUser, deleteConversationMessage, deleteMeeting, deleteUser, downloadConversationAttachment, endCall, forwardConversationMessage, getCall, getCallHistory, getCallSession, getConversationAttachmentAudioSource, getConversationMessages, getConversations, getCurrentCompany, getCurrentUser, getDepartments, getDirectoryUsers, getIncomingCall, getMeetings, getOrCreateDirectConversation, getProfilePhotoUrl, getUsers, loadProfilePhotoBlob, login, markConversationDelivered, markConversationRead, respondToCall, selectLoginCompany, sendConversationMessage, startCall, switchCompany, updateMeeting, updateUser, updateUserRole, uploadConversationAttachment, uploadConversationAttachmentFromUri, uploadProfilePhoto, uploadProfilePhotoFromUri } from './src/api';
 import { dismissConversationNotifications, registerNativePushToken, unregisterNativePushToken } from './src/push-notifications';
@@ -85,12 +89,21 @@ const RINGTONE_KEY = 'devchat_ringtone';
 const CLASSIC_FONT = Platform.select({ ios: 'Georgia', android: 'serif', web: 'Georgia' });
 type PendingDeepLink = {
   companyId?: string;
+  companyName?: string;
   conversationId?: string;
   callId?: string;
   meetingId?: string;
   type?: string;
 };
-type SessionChangedHandler = (token: string, pendingDeepLink?: PendingDeepLink) => Promise<void>;
+// Asks for the other organization's password, then resolves with its session token.
+type CompanySwitchHandler = (companyId: string, companyName?: string | null, pendingDeepLink?: PendingDeepLink) => Promise<string>;
+type CompanySwitchRequest = {
+  companyId: string;
+  companyName?: string | null;
+  deepLink?: PendingDeepLink;
+  resolve: (token: string) => void;
+  reject: (error: Error) => void;
+};
 function localDateValue(date = new Date()) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -107,6 +120,7 @@ function emptyMeetingForm() {
     time: `${String(startsAt.getHours()).padStart(2, '0')}:${String(startsAt.getMinutes()).padStart(2, '0')}`,
     duration: '30',
     notes: '',
+    joinUrl: '',
     participantIds: [] as string[],
   };
 }
@@ -208,12 +222,13 @@ function formatLastSeen(value?: string | null) {
 
 function notificationDeepLink(data: Notifications.NotificationContent['data'] | Record<string, unknown>): PendingDeepLink | null {
   const companyId = typeof data?.companyId === 'string' ? data.companyId : undefined;
+  const companyName = typeof data?.companyName === 'string' ? data.companyName : undefined;
   const conversationId = typeof data?.conversationId === 'string' ? data.conversationId : undefined;
   const callId = typeof data?.callId === 'string' ? data.callId : undefined;
   const meetingId = typeof data?.meetingId === 'string' ? data.meetingId : undefined;
   const type = typeof data?.type === 'string' ? data.type : undefined;
   if (!companyId && !conversationId && !callId && !meetingId) return null;
-  return { companyId, conversationId, callId, meetingId, type };
+  return { companyId, companyName, conversationId, callId, meetingId, type };
 }
 
 function initialWebNotificationDeepLink() {
@@ -221,7 +236,7 @@ function initialWebNotificationDeepLink() {
   const search = new URLSearchParams(window.location.search);
   if (search.get('chattoNotification') !== '1') return null;
   const deepLink = notificationDeepLink(Object.fromEntries(search.entries()));
-  ['chattoNotification', 'companyId', 'conversationId', 'callId', 'meetingId', 'type', 'notificationAction'].forEach((key) => search.delete(key));
+  ['chattoNotification', 'companyId', 'companyName', 'conversationId', 'callId', 'meetingId', 'type', 'notificationAction'].forEach((key) => search.delete(key));
   const cleanUrl = `${window.location.pathname}${search.toString() ? `?${search}` : ''}${window.location.hash}`;
   window.history.replaceState({}, '', cleanUrl);
   return deepLink;
@@ -258,7 +273,9 @@ function AppContent() {
   const [token, setToken] = useState<string | null>(null);
   const [lastCompany, setLastCompany] = useState<Company | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [switchingOrganization, setSwitchingOrganization] = useState(false);
   const [pendingDeepLink, setPendingDeepLink] = useState<PendingDeepLink | null>(initialWebNotificationDeepLink);
+  const [companySwitch, setCompanySwitch] = useState<CompanySwitchRequest | null>(null);
 
   useEffect(() => {
     async function restoreSession() {
@@ -292,7 +309,7 @@ function AppContent() {
     restoreSession();
   }, []);
 
-  async function handleAuthenticated(accessToken: string) {
+  async function handleAuthenticated(accessToken: string, deepLink?: PendingDeepLink) {
     await sessionStorage.setItem(SESSION_KEY, accessToken);
     try {
       const company = await getCurrentCompany(accessToken);
@@ -301,12 +318,33 @@ function AppContent() {
     } catch {
       // Company branding is helpful, but it should never prevent a valid sign-in.
     }
+    // The new session is already in the right company, so the link must not ask to switch again.
+    if (deepLink) setPendingDeepLink({ ...deepLink, companyId: undefined });
     setToken(accessToken);
   }
 
-  async function handleCompanySwitch(accessToken: string, deepLink?: PendingDeepLink) {
-    if (deepLink) setPendingDeepLink(deepLink);
-    await handleAuthenticated(accessToken);
+  const requestCompanySwitch: CompanySwitchHandler = (companyId, companyName, deepLink) => new Promise((resolve, reject) => {
+    companySwitch?.reject(new ApiError('Organization switch cancelled.', 0, 'switch_cancelled'));
+    setCompanySwitch({ companyId, companyName, deepLink, resolve, reject });
+  });
+
+  function cancelCompanySwitch(error = new ApiError('Organization switch cancelled.', 0, 'switch_cancelled')) {
+    companySwitch?.reject(error);
+    setCompanySwitch(null);
+  }
+
+  async function confirmCompanySwitch(password: string) {
+    if (!token || !companySwitch) return;
+    try {
+      const session = await switchCompany(token, companySwitch.companyId, password);
+      await handleAuthenticated(session.token, companySwitch.deepLink);
+      companySwitch.resolve(session.token);
+      setCompanySwitch(null);
+    } catch (switchError) {
+      if (!(switchError instanceof ApiError) || switchError.status !== 401) throw switchError;
+      cancelCompanySwitch(switchError);
+      await handleLogout();
+    }
   }
 
   async function handleLogout() {
@@ -317,6 +355,8 @@ function AppContent() {
       ]);
     }
     await sessionStorage.removeItem(SESSION_KEY);
+    cancelCompanySwitch();
+    setSwitchingOrganization(false);
     setToken(null);
   }
 
@@ -341,14 +381,7 @@ function AppContent() {
     if (!token || Platform.OS === 'web') return undefined;
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const deepLink = notificationDeepLink(response.notification.request.content.data);
-      if (!deepLink) return;
-      if (deepLink.companyId) {
-        switchCompany(token, deepLink.companyId)
-          .then((session) => handleCompanySwitch(session.token, deepLink))
-          .catch(() => {});
-      } else {
-        setPendingDeepLink(deepLink);
-      }
+      if (deepLink) setPendingDeepLink(deepLink);
     });
     return () => subscription.remove();
   }, [token]);
@@ -358,20 +391,90 @@ function AppContent() {
   return (
     <SafeAreaProvider style={[styles.safeArea, { backgroundColor: theme.page }]}>
       <StatusBar style={theme.id === 'midnight' ? 'dark' : 'light'} />
-      {token ? (
-        <AdminApp token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={() => setPendingDeepLink(null)} onSessionChanged={handleCompanySwitch} onLogout={handleLogout} />
+      {token && !switchingOrganization ? (
+        <AdminApp token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={() => setPendingDeepLink(null)}
+          onRequestCompanySwitch={requestCompanySwitch} onSwitchOrganization={() => setSwitchingOrganization(true)} onLogout={handleLogout} />
       ) : (
-        <LoginScreen company={lastCompany} onAuthenticated={handleAuthenticated} />
+        <LoginScreen company={lastCompany} onCancel={token ? () => setSwitchingOrganization(false) : undefined}
+          onAuthenticated={async (accessToken) => {
+            // Lets this device keep receiving the previous organization's alerts. Sign-in works without it.
+            if (token) await linkAccount(accessToken, token).catch(() => {});
+            await handleAuthenticated(accessToken);
+            setSwitchingOrganization(false);
+          }} />
       )}
+      {token && companySwitch ? (
+        <CompanyPasswordPrompt key={companySwitch.companyId} companyName={companySwitch.companyName}
+          onSubmit={confirmCompanySwitch} onCancel={() => cancelCompanySwitch()} />
+      ) : null}
     </SafeAreaProvider>
   );
 }
 
-function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionChanged, onLogout }: { token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onSessionChanged: SessionChangedHandler; onLogout: () => Promise<void> }) {
+function CompanyPasswordPrompt({ companyName, onSubmit, onCancel }: {
+  companyName?: string | null; onSubmit: (password: string) => Promise<void>; onCancel: () => void;
+}) {
+  const { theme } = useTheme();
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit() {
+    if (submitting) return;
+    if (!password) {
+      setError('Enter your password.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await onSubmit(password);
+    } catch (submitError) {
+      setPassword('');
+      setError(submitError instanceof ApiError ? submitError.message : 'The organization could not be opened.');
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={() => { if (!submitting) onCancel(); }}>
+      <KeyboardAvoidingView style={styles.forwardModalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={[styles.forwardModalCard, styles.companySwitchCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text accessibilityRole="header" style={[styles.forwardModalTitle, { color: theme.text }]}>Open {companyName || 'another organization'}</Text>
+          <Text style={{ color: theme.muted }}>Enter the password you use for {companyName || 'that organization'} to continue.</Text>
+          <Field label="Organization password" value={password} onChangeText={setPassword} secureTextEntry autoFocus
+            autoCapitalize="none" editable={!submitting} onSubmitEditing={() => void submit()} />
+          {error ? <FeedbackMessage type="error" message={error} /> : null}
+          <PrimaryButton label="Continue" loading={submitting} onPress={() => void submit()} />
+          <Pressable accessibilityRole="button" disabled={submitting} onPress={onCancel} style={styles.backToLoginButton}>
+            <Text style={[styles.backToLoginText, { color: theme.accent }]}>Stay in current organization</Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onLogout }: {
+  token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void;
+  onRequestCompanySwitch: CompanySwitchHandler; onSwitchOrganization: () => void; onLogout: () => Promise<void>;
+}) {
   const [screen, setScreen] = useState<'users' | 'people' | 'create' | 'company' | 'edit' | 'password' | 'studio'>('users');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [checkingRole, setCheckingRole] = useState(true);
+  const [organizationReturn, setOrganizationReturn] = useState<'users' | 'studio'>('users');
+  const [teamView, setTeamView] = useState<TeamShortcut>('chats');
+
+  function openTeam(view: TeamShortcut = 'chats') {
+    setTeamView(view);
+    setScreen('people');
+  }
+
+  function openStudio() {
+    setTeamView('chats');
+    setScreen('studio');
+  }
 
   useEffect(() => {
     getCurrentUser(token)
@@ -388,7 +491,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionC
   }, [token]);
 
   useEffect(() => {
-    if (pendingDeepLink) setScreen('people');
+    if (pendingDeepLink) openTeam();
   }, [pendingDeepLink]);
 
   useEffect(() => {
@@ -403,24 +506,26 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionC
   if (checkingRole || !currentUser) return <LoadingScreen />;
 
   if (screen === 'studio') {
-    return <StudioScreen key={token} token={token} onBack={() => setScreen('users')} />;
+    return <StudioScreen key={token} token={token} onBack={() => setScreen('users')} onTeam={openTeam}
+      onCreateOrganization={currentUser.role === 'super_admin' ? () => { setOrganizationReturn('studio'); setScreen('company'); } : undefined} />;
   }
 
   if (currentUser.role === 'user') {
-    return <PeopleDirectoryScreen token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onSessionChanged={onSessionChanged} onOpenStudio={() => setScreen('studio')} onLogout={onLogout} />;
+    return <PeopleDirectoryScreen token={token} initialView={teamView} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onOpenStudio={openStudio} onLogout={onLogout} />;
   }
 
   if (screen === 'create') {
     return <CreateUserScreen token={token} onCreated={() => setScreen('users')} onBack={() => setScreen('users')} onLogout={onLogout} />;
   }
   if (screen === 'company' && currentUser.role === 'super_admin') {
-    return <CreateCompanyScreen token={token} onCreated={() => setScreen('users')} onBack={() => setScreen('users')} onLogout={onLogout} />;
+    return <CreateCompanyScreen token={token} onCreated={() => setScreen('studio')} onBack={() => setScreen(organizationReturn)} onLogout={onLogout} />;
   }
   if (screen === 'people') {
-    return <PeopleDirectoryScreen token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onSessionChanged={onSessionChanged} onBack={() => setScreen('users')} onManageUsers={() => setScreen('users')} onLogout={onLogout} />;
+    return <PeopleDirectoryScreen token={token} initialView={teamView} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onBack={() => setScreen('users')} onManageUsers={() => setScreen('users')} onOpenStudio={openStudio} onLogout={onLogout} />;
   }
   if (screen === 'edit' && selectedUser) {
-    return <EditUserScreen token={token} user={selectedUser} onSaved={(user) => { setSelectedUser(user); setScreen('users'); }} onPassword={() => setScreen('password')} onBack={() => setScreen('users')} onLogout={onLogout} />;
+    return <EditUserScreen token={token} user={selectedUser} canChangeStatus={currentUser.id !== selectedUser.id && selectedUser.role !== 'super_admin'}
+      onStatusChanged={setSelectedUser} onSaved={(user) => { setSelectedUser(user); setScreen('users'); }} onPassword={() => setScreen('password')} onBack={() => setScreen('users')} onLogout={onLogout} />;
   }
   if (screen === 'password' && selectedUser) {
     return <ChangePasswordScreen token={token} user={selectedUser} onBack={() => setScreen('edit')} onDone={() => setScreen('edit')} onLogout={onLogout} />;
@@ -429,10 +534,11 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionC
     <UserListScreen
       token={token}
       onCreate={() => setScreen('create')}
-      onOpenCompany={currentUser.role === 'super_admin' ? () => setScreen('company') : undefined}
-      onOpenStudio={() => setScreen('studio')}
-      onPeople={() => setScreen('people')}
+      onOpenCompany={currentUser.role === 'super_admin' ? () => { setOrganizationReturn('users'); setScreen('company'); } : undefined}
+      onOpenStudio={openStudio}
+      onPeople={() => openTeam()}
       onEdit={(user) => { setSelectedUser(user); setScreen('edit'); }}
+      onSwitchOrganization={onSwitchOrganization}
       onLogout={onLogout}
     />
   );
@@ -450,7 +556,7 @@ function LoadingScreen() {
   );
 }
 
-function LoginScreen({ company, onAuthenticated }: { company: Company | null; onAuthenticated: (token: string) => Promise<void> }) {
+function LoginScreen({ company, onAuthenticated, onCancel }: { company: Company | null; onAuthenticated: (token: string) => Promise<void>; onCancel?: () => void }) {
   const { theme } = useTheme();
   const { width } = useWindowDimensions();
   const isWideLogin = Platform.OS === 'web' && width >= 860;
@@ -461,6 +567,8 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
     password: '',
   });
   const [companySelection, setCompanySelection] = useState<{ token: string; companies: LoginCompany[] } | null>(null);
+  const [companyQuery, setCompanyQuery] = useState('');
+  const [showPasswordHelp, setShowPasswordHelp] = useState(false);
   const [selectingCompanyId, setSelectingCompanyId] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -478,6 +586,7 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
     try {
       const session = await login(values);
       if (session.requiresCompanySelection) {
+        setCompanyQuery('');
         setCompanySelection({ token: session.selectionToken, companies: session.companies });
       } else {
         await onAuthenticated(session.token);
@@ -505,14 +614,15 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
 
   if (companySelection) {
     return (
-      <SafeAreaView style={[styles.loginPage, { backgroundColor: theme.header }]}>
+      <ScrollView contentContainerStyle={[styles.loginPage, { backgroundColor: theme.header }]} keyboardShouldPersistTaps="handled">
         <View style={[styles.loginInner, styles.loginPanel, { backgroundColor: theme.surface }]}>
           <View style={styles.loginHeading}>
-            <Text style={[styles.screenTitle, { color: theme.headerText }]}>Choose your company</Text>
-            <Text style={[styles.screenSubtitle, { color: theme.muted }]}>Your account is active in more than one company. Choose where you want to continue.</Text>
+            <Text accessibilityRole="header" style={[styles.screenTitle, { color: theme.headerText }]}>Choose an organization</Text>
+            <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{companySelection.companies.length} available workspaces</Text>
           </View>
+          {companySelection.companies.length > 3 ? <Field label="Find an organization" value={companyQuery} onChangeText={setCompanyQuery} /> : null}
           <View style={styles.companyChoiceList}>
-            {companySelection.companies.map((company) => (
+            {companySelection.companies.filter(({ name }) => name.toLowerCase().includes(companyQuery.trim().toLowerCase())).map((company) => (
               <Pressable
                 key={company.id}
                 accessibilityRole="button"
@@ -534,8 +644,11 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
           <Pressable accessibilityRole="button" onPress={() => { setCompanySelection(null); setValues({ ...values, password: '' }); setError(''); }} style={({ pressed }) => [styles.backToLoginButton, pressed && styles.pressed]}>
             <Text style={[styles.backToLoginText, { color: theme.accent }]}>Sign in with a different account</Text>
           </Pressable>
+          {onCancel ? <Pressable accessibilityRole="button" disabled={Boolean(selectingCompanyId)} onPress={onCancel} style={styles.backToLoginButton}>
+            <Text style={[styles.backToLoginText, { color: theme.accent }]}>Keep current organization</Text>
+          </Pressable> : null}
         </View>
-      </SafeAreaView>
+      </ScrollView>
     );
   }
 
@@ -544,8 +657,8 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
   const loginForm = (
     <View style={[styles.loginPanel, isWideLogin && styles.loginPanelWide, { backgroundColor: theme.surface }]}>
             <View style={styles.loginHeading}>
-              <Text style={[styles.screenTitle, { color: theme.headerText }]}>Welcome back</Text>
-              <Text style={[styles.screenSubtitle, { color: theme.muted }]}>Sign in to continue to your company workspace.</Text>
+              <Text accessibilityRole="header" style={[styles.screenTitle, { color: theme.headerText }]}>{onCancel ? 'Switch organization' : 'Sign in to Nexochat'}</Text>
+              <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{onCancel ? 'Sign in to the organization you want to open.' : 'Open your Team and Studio workspace.'}</Text>
             </View>
             <View style={styles.segmentedControl}>
               <Segment label="Mobile number" selected={values.loginMethod === 'mobile'} onPress={() => {
@@ -564,7 +677,15 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
             )}
             <Field label="Password" value={values.password} onChangeText={(password) => setValues({ ...values, password })} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color={theme.muted} /> : <Eye size={19} color={theme.muted} />} />} />
             {error ? <FeedbackMessage type="error" message={error} /> : null}
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: showPasswordHelp }}
+              onPress={() => setShowPasswordHelp(!showPasswordHelp)} style={styles.backToLoginButton}>
+              <Text style={[styles.backToLoginText, { color: theme.accent }]}>Forgot password?</Text>
+            </Pressable>
+            {showPasswordHelp ? <Text style={{ color: theme.muted }}>Ask your workspace administrator to reset your password.</Text> : null}
             <PrimaryButton label="Sign in" loading={submitting} onPress={handleLogin} />
+            {onCancel ? <Pressable accessibilityRole="button" disabled={submitting} onPress={onCancel} style={styles.backToLoginButton}>
+              <Text style={[styles.backToLoginText, { color: theme.accent }]}>Keep current organization</Text>
+            </Pressable> : null}
     </View>
   );
 
@@ -609,21 +730,26 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
   );
 }
 
-function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionChanged, onBack, onManageUsers, onOpenStudio, onLogout }: { token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onSessionChanged: SessionChangedHandler; onBack?: () => void; onManageUsers?: () => void; onOpenStudio?: () => void; onLogout: () => Promise<void> }) {
+function PeopleDirectoryScreen({ token, initialView, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onBack, onManageUsers, onOpenStudio, onLogout }: { token: string; initialView: TeamShortcut; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onRequestCompanySwitch: CompanySwitchHandler; onSwitchOrganization: () => void; onBack?: () => void; onManageUsers?: () => void; onOpenStudio?: () => void; onLogout: () => Promise<void> }) {
   const { theme } = useTheme();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const isDesktopWorkspace = Platform.OS === 'web' && width >= 900;
-  const [workspaceTab, setWorkspaceTab] = useState<'chats' | 'calendar' | 'calls' | 'settings'>('chats');
+  const [workspaceTab, setWorkspaceTab] = useState<'chats' | 'calendar' | 'calls' | 'settings'>(
+    initialView === 'calls' ? 'calls' : initialView === 'meetings' || initialView === 'schedule' ? 'calendar' : 'chats');
   const [chatFilter, setChatFilter] = useState<'direct' | 'groups'>('direct');
-  const [showDirectory, setShowDirectory] = useState(false);
-  const [showMeetingForm, setShowMeetingForm] = useState(false);
+  const [showDirectory, setShowDirectory] = useState(initialView === 'people');
+  const [directoryQuery, setDirectoryQuery] = useState('');
+  const [onlineOnly, setOnlineOnly] = useState(false);
+  const [chatQuery, setChatQuery] = useState('');
+  const [showMeetingForm, setShowMeetingForm] = useState(initialView === 'schedule');
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [meetingForm, setMeetingForm] = useState(emptyMeetingForm);
   const [editingMeetingId, setEditingMeetingId] = useState<string | null>(null);
   const [meetingParticipantSearch, setMeetingParticipantSearch] = useState('');
   const [meetingNotice, setMeetingNotice] = useState('');
   const [callHistory, setCallHistory] = useState<Call[]>([]);
+  const [callFilter, setCallFilter] = useState<'All calls' | 'Missed' | 'Outgoing'>('All calls');
   const [loadingCalls, setLoadingCalls] = useState(false);
   const [selectedPerson, setSelectedPerson] = useState<DirectoryUser | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<GroupConversation | null>(null);
@@ -645,6 +771,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
   const notificationSnapshot = useRef<Map<string, string | null>>(new Map());
   const notifiedMessageIds = useRef<Set<string>>(new Set());
   const notificationInitialized = useRef(false);
+  const dismissedCallIds = useRef<Set<string>>(new Set());
 
   const unreadTotal = conversations.reduce((total, item) => total + Number(item.unread_count || 0), 0);
   const groupConversations = conversations.filter((conversation) => conversation.conversation_type === 'group');
@@ -675,6 +802,9 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
       })
       .map(({ person }) => person);
   }, [people, conversations]);
+  const directoryPeople = sortedPeople.filter((person) => (!onlineOnly || person.is_online)
+    && [person.first_name, person.last_name, person.job_title, ...(person.department_names ?? [])].filter(Boolean)
+      .join(' ').toLowerCase().includes(directoryQuery.trim().toLowerCase()));
   const meetingCandidates = useMemo(() => sortedPeople.filter((person) => person.id !== currentUser?.id), [sortedPeople, currentUser?.id]);
   const filteredMeetingCandidates = useMemo(() => {
     const query = meetingParticipantSearch.trim().toLowerCase();
@@ -753,13 +883,12 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
     }
   }
 
-  async function switchToCompanyIfNeeded(companyId?: string, deepLink?: PendingDeepLink) {
-    if (companyId && currentUser?.company_id && companyId !== currentUser.company_id) {
-      const switched = await switchCompany(token, companyId);
-      await onSessionChanged(switched.token, deepLink);
-      return switched.token;
-    }
-    return token;
+  function inAnotherCompany(companyId?: string) {
+    return Boolean(companyId && currentUser?.company_id && companyId !== currentUser.company_id);
+  }
+
+  async function switchToCompanyIfNeeded(companyId?: string, companyName?: string | null, deepLink?: PendingDeepLink) {
+    return companyId && inAnotherCompany(companyId) ? onRequestCompanySwitch(companyId, companyName, deepLink) : token;
   }
 
   async function loadNotifications() {
@@ -873,6 +1002,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
       time: `${String(startsAt.getHours()).padStart(2, '0')}:${String(startsAt.getMinutes()).padStart(2, '0')}`,
       duration: String(meeting.duration_minutes),
       notes: meeting.notes || '',
+      joinUrl: meeting.join_url || '',
       participantIds: meeting.participants.map((participant) => participant.id),
     });
     setEditingMeetingId(meeting.id);
@@ -887,6 +1017,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
     const durationMinutes = Number(meetingForm.duration);
     const startsAt = new Date(`${meetingForm.date}T${meetingForm.time}:00`);
     const participantIds = meetingForm.participantIds;
+    const joinUrl = meetingForm.joinUrl.trim();
     const participants = sortedPeople
       .filter((person) => meetingForm.participantIds.includes(person.id))
       .map((person) => person.id);
@@ -906,18 +1037,24 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
       setError('Select at least one participant.');
       return;
     }
+    if (joinUrl && !/^https:\/\//i.test(joinUrl)) {
+      setError('Enter an HTTPS meeting link.');
+      return;
+    }
     try {
       const saved = editingMeetingId ? await updateMeeting(token, editingMeetingId, {
         title,
         startsAt: startsAt.toISOString(),
         durationMinutes,
         notes: meetingForm.notes.trim(),
+        joinUrl: joinUrl || null,
         participantIds,
       }) : await createMeeting(token, {
         title,
         startsAt: startsAt.toISOString(),
         durationMinutes,
         notes: meetingForm.notes.trim(),
+        joinUrl: joinUrl || null,
         participantIds,
       });
       setMeetings((current) => [...current.filter((meeting) => meeting.id !== saved.id), saved]
@@ -1042,14 +1179,14 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
   }, [token, selectedPerson?.id, selectedGroup?.id]);
 
   useEffect(() => {
-    if (!pendingDeepLink) return;
+    if (!pendingDeepLink || (pendingDeepLink.companyId && !currentUser)) return;
     let active = true;
     async function openPendingDeepLink() {
       let handled = false;
       try {
         let activeToken = token;
         if (pendingDeepLink?.companyId) {
-          activeToken = await switchToCompanyIfNeeded(pendingDeepLink.companyId, pendingDeepLink);
+          activeToken = await switchToCompanyIfNeeded(pendingDeepLink.companyId, pendingDeepLink.companyName, pendingDeepLink);
           if (activeToken !== token) return;
         }
         if (pendingDeepLink?.conversationId) {
@@ -1077,7 +1214,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
   async function refreshIncomingCall() {
     try {
       const call = await getIncomingCall(token);
-      if (!callSession) setIncomingCall(call);
+      if (!callSession) setIncomingCall(call && dismissedCallIds.current.has(call.id) ? null : call);
     } catch (callError) {
       if (callError instanceof ApiError && callError.status === 401) await onLogout();
     }
@@ -1184,7 +1321,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
     setAnsweringCallId(callId);
     let activeToken = token;
     try {
-      activeToken = await switchToCompanyIfNeeded(answeredCall.company_id);
+      activeToken = await switchToCompanyIfNeeded(answeredCall.company_id, answeredCall.company_name);
       const call = await respondToCall(activeToken, callId, 'accept');
       await Promise.race([
         stopCallToneAudio().catch(() => {}),
@@ -1196,7 +1333,8 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
       setSelectedPerson(null);
       setSelectedGroup(null);
     } catch (callError) {
-      await endCall(activeToken, callId, 'failed').catch(() => {});
+      if (callError instanceof ApiError && callError.code === 'switch_cancelled') dismissedCallIds.current.add(callId);
+      else await endCall(activeToken, callId, 'failed').catch(() => {});
       setIncomingCall(null);
       setError(callError instanceof ApiError ? callError.message : 'The call could not be answered.');
     } finally {
@@ -1212,8 +1350,9 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
     const callId = declinedCall.id;
     setIncomingCall(null);
     try {
-      const activeToken = await switchToCompanyIfNeeded(declinedCall.company_id);
-      await respondToCall(activeToken, callId, 'decline');
+      // Linked accounts can decline from any organization without switching to it.
+      dismissedCallIds.current.add(callId);
+      await respondToCall(token, callId, 'decline');
       stopCallToneAudio().catch(() => {});
     } finally {
       setCallBusy(false);
@@ -1228,9 +1367,9 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
     setIncomingCall(null);
     try {
       await stopCallToneAudio().catch(() => {});
-      if (call.company_id && currentUser?.company_id && call.company_id !== currentUser.company_id) {
-        const switched = await switchCompany(token, call.company_id);
-        await onSessionChanged(switched.token, deepLink);
+      if (inAnotherCompany(call.company_id)) {
+        dismissedCallIds.current.add(call.id);
+        await switchToCompanyIfNeeded(call.company_id, call.company_name, deepLink);
         return;
       }
       await openConversationById(token, call.conversation_id, call);
@@ -1255,11 +1394,15 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
   }
 
   if (selectedPerson) {
-    return <DirectChatScreen token={token} person={selectedPerson} callBusy={callBusy} onStartCall={(callType, conversationId) => beginCall(callType, conversationId, selectedPerson)} onBack={() => { setSelectedPerson(null); loadNotifications(); }} onLogout={onLogout} />;
+    return <DirectChatScreen key={selectedPerson.id} token={token} person={selectedPerson} callBusy={callBusy} conversations={conversations}
+      onSelectConversation={selectConversation} onStartCall={(callType, conversationId) => beginCall(callType, conversationId, selectedPerson)}
+      onBack={() => { setSelectedPerson(null); loadNotifications(); }} onLogout={onLogout} />;
   }
 
   if (selectedGroup) {
-    return <DirectChatScreen token={token} group={selectedGroup} callBusy={callBusy} onStartCall={(callType, conversationId) => beginGroupCall(callType, conversationId, selectedGroup)} onBack={() => { setSelectedGroup(null); loadNotifications(); }} onLogout={onLogout} />;
+    return <DirectChatScreen key={selectedGroup.id} token={token} group={selectedGroup} callBusy={callBusy} conversations={conversations}
+      onSelectConversation={selectConversation} onStartCall={(callType, conversationId) => beginGroupCall(callType, conversationId, selectedGroup)}
+      onBack={() => { setSelectedGroup(null); loadNotifications(); }} onLogout={onLogout} />;
   }
 
   if (showCreateGroup) {
@@ -1267,35 +1410,45 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
   }
 
   if (showInbox) {
-    return <ConversationInboxScreen token={token} conversations={conversations} onSelect={(conversation) => {
-      selectConversation(conversation);
-    }} onBack={() => setShowInbox(false)} />;
+    return <ConversationInboxScreen token={token} conversations={conversations} userId={currentUser?.id}
+      onSelect={selectConversation} onRefresh={loadNotifications} onOpenActivity={(tab) => {
+        setShowInbox(false);
+        setShowDirectory(false);
+        setWorkspaceTab(tab);
+      }} onBack={() => setShowInbox(false)} />;
   }
 
-  const visibleConversations = conversations.filter((item) => chatFilter === 'groups' ? item.conversation_type === 'group' : item.conversation_type === 'direct');
+  const visibleConversations = conversations.filter((item) => (chatFilter === 'groups' ? item.conversation_type === 'group' : item.conversation_type === 'direct')
+    && [item.title, item.group_name, item.participant_first_name, item.participant_last_name].filter(Boolean)
+      .join(' ').toLowerCase().includes(chatQuery.trim().toLowerCase()));
+  const isMissedCall = (call: Call) => call.created_by !== currentUser?.id && (call.status === 'missed' || call.participant_status === 'missed');
+  const visibleCalls = callHistory.filter((call) => callFilter === 'All calls'
+    || (callFilter === 'Missed' ? isMissedCall(call) : call.created_by === currentUser?.id));
   const navColor = (active: boolean) => active ? (isDesktopWorkspace ? theme.headerText : theme.accent) : (isDesktopWorkspace ? theme.headerMuted : theme.muted);
 
-  function navButton(key: 'chats' | 'calendar' | 'calls' | 'settings' | 'admin' | 'logout', compact = false) {
-    const active = key === workspaceTab;
+  function navButton(key: 'chats' | 'people' | 'calendar' | 'calls' | 'settings' | 'admin' | 'logout', compact = false) {
+    const active = showDirectory ? key === 'people' : key === workspaceTab;
     const label = key === 'admin' ? 'Admin' : key === 'logout' ? 'Log out' : key[0].toUpperCase() + key.slice(1);
     const icon = key === 'chats' ? <MessageCircle size={compact ? 21 : 18} color={navColor(active)} />
+      : key === 'people' ? <Users size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'calendar' ? <CalendarDays size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'calls' ? <Phone size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'settings' ? <Settings size={compact ? 21 : 18} color={navColor(active)} />
       : key === 'admin' ? <ShieldCheck size={compact ? 21 : 18} color={navColor(false)} />
       : <LogOut size={compact ? 21 : 18} color={navColor(false)} />;
     const action = key === 'chats' || key === 'calendar' || key === 'calls' || key === 'settings' ? () => { setShowDirectory(false); setWorkspaceTab(key); }
+      : key === 'people' ? () => { setWorkspaceTab('chats'); setShowDirectory(true); }
       : key === 'admin' ? onBack
       : onLogout;
     return (
-      <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} onPress={action} style={({ pressed }) => [compact ? styles.workspaceBottomItem : styles.workspaceSideItem, active && (compact ? { borderTopColor: theme.accent } : { backgroundColor: theme.headerRaised }), pressed && styles.pressed]}>
+      <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: active }} onPress={action} style={({ pressed }) => [compact ? styles.workspaceBottomItem : styles.workspaceSideItem, active && (compact ? { borderTopColor: theme.accent } : { backgroundColor: theme.headerRaised }), pressed && styles.pressed]}>
         <View style={styles.notificationButtonWrap}>{icon}</View>
         <Text style={[compact ? styles.workspaceBottomLabel : styles.workspaceSideLabel, { color: navColor(active) }]}>{label}</Text>
       </Pressable>
     );
   }
 
-  const headerTitle = showDirectory ? 'New chat' : workspaceTab === 'chats' ? 'Chats' : workspaceTab === 'calendar' ? 'Calendar' : workspaceTab === 'calls' ? 'Calls' : 'Settings';
+  const headerTitle = showDirectory ? 'People & groups' : workspaceTab === 'chats' ? 'Chats' : workspaceTab === 'calendar' ? 'Calendar' : workspaceTab === 'calls' ? 'Calls' : 'Settings';
   const headerSubtitle = showDirectory ? `${people.length} active colleagues`
     : workspaceTab === 'chats' ? `${conversations.length} conversations`
     : workspaceTab === 'calendar' ? `${meetings.length} scheduled meeting${meetings.length === 1 ? '' : 's'}`
@@ -1306,11 +1459,11 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
     <View style={[styles.workspaceShell, { backgroundColor: theme.page }]}>
       {isDesktopWorkspace ? (
         <View style={[styles.workspaceSidebar, { backgroundColor: theme.header, paddingTop: Math.max(insets.top, 0) + 22 }]}>
-          <View style={styles.workspaceBrand}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Switch organization" onPress={onSwitchOrganization} style={styles.workspaceBrand}>
             <View style={[styles.workspaceBrandMark, { backgroundColor: theme.accent }]}><Text style={[styles.workspaceBrandMarkText, { color: theme.onAccent }]}>{companyInitials(company?.name)}</Text></View>
             <View style={styles.flex}><Text numberOfLines={1} style={[styles.workspaceBrandName, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text><Text style={[styles.workspaceBrandSub, { color: theme.headerMuted }]}>Nexochat workspace</Text></View>
-          </View>
-          <View style={styles.workspaceSideNav}>{navButton('chats')}{navButton('calendar')}{navButton('calls')}{navButton('settings')}{onBack ? navButton('admin') : null}</View>
+          </Pressable>
+          <View style={styles.workspaceSideNav}>{navButton('chats')}{navButton('people')}{navButton('calendar')}{navButton('calls')}{navButton('settings')}{onBack ? navButton('admin') : null}</View>
           <View style={styles.workspaceSideFooter}>{navButton('logout')}</View>
         </View>
       ) : null}
@@ -1323,8 +1476,10 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
             <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>{headerTitle}</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>{headerSubtitle}</Text></View>
           </View>
           <View style={styles.headerActions}>
+            {!isDesktopWorkspace && workspaceTab === 'settings' ? <IconButton label="Switch organization"
+              onPress={onSwitchOrganization} icon={<Building2 size={20} color={theme.accent} />} /> : null}
             {showDirectory ? <IconButton label="Back to chats" onPress={() => setShowDirectory(false)} icon={<X size={20} color="#ffffff" />} dark /> : <IconButton label="Start new chat" onPress={() => setShowDirectory(true)} icon={<UserPlus size={20} color="#ffffff" />} dark />}
-            {!showDirectory && workspaceTab === 'chats' ? <IconButton label="Create group" onPress={() => setShowCreateGroup(true)} icon={<Users size={20} color="#ffffff" />} dark /> : null}
+            {workspaceTab === 'chats' ? <IconButton label="Create group" onPress={() => setShowCreateGroup(true)} icon={<Users size={20} color="#ffffff" />} dark /> : null}
             <View style={styles.notificationButtonWrap}>
               <IconButton label="Open notifications" onPress={() => setShowInbox(true)} icon={<Bell size={20} color="#ffffff" />} dark />
               {unreadTotal > 0 ? <View style={styles.notificationBadge}><Text style={styles.notificationBadgeText}>{unreadTotal > 99 ? '99+' : unreadTotal}</Text></View> : null}
@@ -1336,12 +1491,13 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
             {error ? <FeedbackMessage type="error" message={error} /> : null}
             {workspaceTab === 'chats' && !showDirectory ? (
               <>
+                <Field label="Search chats" value={chatQuery} onChangeText={setChatQuery} placeholder="Person or group name" />
                 <View style={[styles.workspaceSegmented, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                   <Pressable accessibilityRole="tab" accessibilityState={{ selected: chatFilter === 'direct' }} onPress={() => setChatFilter('direct')} style={[styles.workspaceSegment, chatFilter === 'direct' && { borderBottomColor: theme.accent }]}><Text style={[styles.workspaceSegmentText, { color: chatFilter === 'direct' ? theme.accent : theme.muted }]}>Direct</Text></Pressable>
                   <Pressable accessibilityRole="tab" accessibilityState={{ selected: chatFilter === 'groups' }} onPress={() => setChatFilter('groups')} style={[styles.workspaceSegment, chatFilter === 'groups' && { borderBottomColor: theme.accent }]}><Text style={[styles.workspaceSegmentText, { color: chatFilter === 'groups' ? theme.accent : theme.muted }]}>Groups</Text></Pressable>
                 </View>
                 {visibleConversations.length === 0 ? (
-                  <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><MessageCircle size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>No {chatFilter === 'groups' ? 'group chats' : 'direct chats'} yet</Text><Text style={[styles.emptyText, { color: theme.muted }]}>{chatFilter === 'groups' ? 'Create a group to start a team conversation.' : 'Tap the new-chat icon and choose a colleague to begin.'}</Text></View>
+                  <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><MessageCircle size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>{chatQuery.trim() ? 'No matching chats' : `No ${chatFilter === 'groups' ? 'group chats' : 'direct chats'} yet`}</Text><Text style={[styles.emptyText, { color: theme.muted }]}>{chatQuery.trim() ? 'Try a different name.' : chatFilter === 'groups' ? 'Create a group to start a team conversation.' : 'Choose a colleague in People to begin.'}</Text></View>
                 ) : <View style={styles.workspaceConversationList}>{visibleConversations.map((item) => {
                   const fullName = item.conversation_type === 'group' ? item.group_name || item.title || 'Group' : [item.participant_first_name, item.participant_last_name].filter(Boolean).join(' ');
                   const preview = item.last_message_type === 'text' ? item.last_message_content || 'New message' : item.last_message_type === 'audio' ? 'Voice message' : item.last_message_type ? 'Attachment' : 'Conversation started';
@@ -1354,8 +1510,13 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
               </>
             ) : showDirectory ? (
               <>
+                <Field label="Search people" value={directoryQuery} onChangeText={setDirectoryQuery} placeholder="Name, role, or department" />
+                <View style={styles.segmentedControl}>
+                  <Segment label="All colleagues" selected={!onlineOnly} onPress={() => setOnlineOnly(false)} />
+                  <Segment label="Online" selected={onlineOnly} onPress={() => setOnlineOnly(true)} />
+                </View>
                 <Pressable accessibilityRole="button" accessibilityLabel="Refresh people" disabled={refreshing} onPress={() => loadPeople(true)} style={({ pressed }) => [styles.refreshButton, pressed && styles.pressed]}>{refreshing ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}<Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text></Pressable>
-                {loading ? <ActivityIndicator color={theme.accent} style={styles.listLoader} /> : people.length === 0 ? <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><Users size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>No colleagues available</Text><Text style={[styles.emptyText, { color: theme.muted }]}>Active colleagues will appear here.</Text></View> : <View style={styles.workspaceConversationList}>{sortedPeople.map((person) => {
+                {loading ? <ActivityIndicator color={theme.accent} style={styles.listLoader} /> : directoryPeople.length === 0 ? <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><Users size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>{people.length ? 'No matching colleagues' : 'No colleagues available'}</Text><Text style={[styles.emptyText, { color: theme.muted }]}>{people.length ? 'Try a different search or filter.' : 'Active colleagues will appear here.'}</Text></View> : <View style={styles.workspaceConversationList}>{directoryPeople.map((person) => {
                   const fullName = [person.first_name, person.last_name].filter(Boolean).join(' '); const unreadCount = unreadByPersonId.get(person.id) || 0;
                   return <Pressable key={person.id} accessibilityRole="button" accessibilityLabel={`Chat with ${fullName}${unreadCount > 0 ? `, ${unreadCount} unread messages` : ''}`} onPress={() => setSelectedPerson(person)} style={({ pressed }) => [styles.workspaceConversationCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}><ProfileAvatar token={token} photoUrl={person.profile_photo_url} initials={companyInitials(fullName)} /><View style={styles.userIdentity}><View style={styles.userNameRow}><Text style={[styles.userName, { color: theme.text }, person.is_online && styles.userNameOnline]}>{fullName}</Text>{unreadCount > 0 ? <Text style={[styles.userUnreadCount, { color: theme.accent }]}>{unreadCountLabel(unreadCount)}</Text> : null}</View><Text style={[styles.userMeta, { color: theme.muted }, person.is_online && styles.presenceOnlineText]}>{person.is_online ? 'Online' : formatLastSeen(person.last_seen_at)}</Text><Text style={[styles.userMeta, { color: theme.muted }]}>{person.job_title || person.department_names?.join(', ') || 'Colleague'}</Text></View><ChevronRight size={18} color={theme.muted} /></Pressable>;
                 })}</View>}
@@ -1388,34 +1549,66 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
                   })}</View>}
                   <Text style={[styles.inputLabel, { color: theme.text }]}>Notes (optional)</Text>
                   <TextInput accessibilityLabel="Meeting notes" value={meetingForm.notes} onChangeText={(notes) => setMeetingForm({ ...meetingForm, notes })} placeholder="Agenda or joining details" placeholderTextColor={theme.muted} multiline style={[styles.meetingInput, styles.meetingNotesInput, { backgroundColor: theme.surface, borderColor: theme.border, color: theme.text }]} />
+                  <Text style={[styles.inputLabel, { color: theme.text }]}>Meeting link (optional)</Text>
+                  <TextInput accessibilityLabel="Meeting link" value={meetingForm.joinUrl} onChangeText={(joinUrl) => setMeetingForm({ ...meetingForm, joinUrl })}
+                    placeholder="https://…" autoCapitalize="none" keyboardType="url" maxLength={2048} placeholderTextColor={theme.muted}
+                    style={[styles.meetingInput, { backgroundColor: theme.surface, borderColor: theme.border, color: theme.text }]} />
                   <View style={styles.meetingFormActions}><Pressable accessibilityRole="button" onPress={resetMeetingEditor} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}><Text style={[styles.compactSecondaryText, { color: theme.accent }]}>Cancel</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel={editingMeetingId ? 'Update meeting' : 'Save meeting'} onPress={saveMeeting} style={({ pressed }) => [styles.compactPrimaryButton, { backgroundColor: theme.accent }, pressed && styles.pressed]}><Check size={16} color={theme.onAccent} /><Text style={[styles.compactPrimaryText, { color: theme.onAccent }]}>{editingMeetingId ? 'Update' : 'Schedule'}</Text></Pressable></View>
                 </View> : null}
                 {meetings.length === 0 ? <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><CalendarDays size={31} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>No meetings scheduled</Text><Text style={[styles.emptyText, { color: theme.muted }]}>Tap New meeting to add the first meeting to your calendar.</Text></View> : <View style={styles.workspaceConversationList}>{meetings.map((meeting) => {
                   const startsAt = new Date(meeting.starts_at);
                   const organizerName = [meeting.organizer_first_name, meeting.organizer_last_name].filter(Boolean).join(' ');
                   const editable = meeting.organizer_id === currentUser?.id;
-                  return <View key={meeting.id} style={[styles.meetingCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Pressable accessibilityRole={editable ? 'button' : undefined} accessibilityLabel={editable ? `Edit meeting ${meeting.title}` : undefined} disabled={!editable} onPress={() => openMeetingEditor(meeting)} style={({ pressed }) => [styles.meetingCardEditArea, pressed && styles.pressed]}><View style={[styles.meetingDateBlock, { backgroundColor: theme.surfaceAlt }]}><Text style={[styles.meetingDay, { color: theme.accent }]}>{startsAt.toLocaleDateString([], { day: '2-digit' })}</Text><Text style={[styles.meetingMonth, { color: theme.muted }]}>{startsAt.toLocaleDateString([], { month: 'short' }).toUpperCase()}</Text></View><View style={styles.userIdentity}><Text style={[styles.userName, { color: theme.text }]}>{meeting.title}</Text><Text style={[styles.userMeta, { color: theme.muted }]}>{startsAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {meeting.duration_minutes} min{!editable ? ` · By ${organizerName}` : ''}</Text>{meeting.participants?.length ? <View style={styles.meetingParticipantSummary}><Users size={13} color={theme.muted} /><Text numberOfLines={1} style={[styles.userMeta, styles.flex, { color: theme.muted }]}>With {meeting.participants.map((participant) => [participant.first_name, participant.last_name].filter(Boolean).join(' ')).join(', ')}</Text></View> : null}{meeting.notes ? <Text numberOfLines={2} style={[styles.inboxPreview, { color: theme.muted }]}>{meeting.notes}</Text> : null}</View>{editable ? <Pencil size={17} color={theme.accent} /> : null}</Pressable>{editable ? <IconButton label={`Remove meeting ${meeting.title}`} onPress={() => removeMeeting(meeting.id)} icon={<X size={17} color={theme.muted} />} /> : null}</View>;
+                  const joinLink = meeting.join_url;
+                  return <View key={meeting.id} style={[styles.meetingCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                    <Pressable accessibilityRole={editable ? 'button' : undefined} accessibilityLabel={editable ? `Edit meeting ${meeting.title}` : undefined}
+                      disabled={!editable} onPress={() => openMeetingEditor(meeting)} style={({ pressed }) => [styles.meetingCardEditArea, pressed && styles.pressed]}>
+                      <View style={[styles.meetingDateBlock, { backgroundColor: theme.surfaceAlt }]}>
+                        <Text style={[styles.meetingDay, { color: theme.accent }]}>{startsAt.toLocaleDateString([], { day: '2-digit' })}</Text>
+                        <Text style={[styles.meetingMonth, { color: theme.muted }]}>{startsAt.toLocaleDateString([], { month: 'short' }).toUpperCase()}</Text>
+                      </View>
+                      <View style={styles.userIdentity}>
+                        <Text style={[styles.userName, { color: theme.text }]}>{meeting.title}</Text>
+                        <Text style={[styles.userMeta, { color: theme.muted }]}>{startsAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {meeting.duration_minutes} min{!editable ? ` · By ${organizerName}` : ''}</Text>
+                        {meeting.participants?.length ? <View style={styles.meetingParticipantSummary}>
+                          <Users size={13} color={theme.muted} />
+                          <Text numberOfLines={1} style={[styles.userMeta, styles.flex, { color: theme.muted }]}>With {meeting.participants.map((participant) => [participant.first_name, participant.last_name].filter(Boolean).join(' ')).join(', ')}</Text>
+                        </View> : null}
+                        {meeting.notes ? <Text numberOfLines={2} style={[styles.inboxPreview, { color: theme.muted }]}>{meeting.notes}</Text> : null}
+                      </View>
+                      {editable ? <Pencil size={17} color={theme.accent} /> : null}
+                    </Pressable>
+                    {joinLink && /^https:\/\//i.test(joinLink) ? <IconButton label={`Join room for ${meeting.title}`}
+                      onPress={() => Linking.openURL(joinLink).catch(() => setError('The meeting link could not be opened.'))}
+                      icon={<Video size={18} color={theme.accent} />} /> : null}
+                    {editable ? <IconButton label={`Remove meeting ${meeting.title}`} onPress={() => removeMeeting(meeting.id)} icon={<X size={17} color={theme.muted} />} /> : null}
+                  </View>;
                 })}</View>}
               </>
             ) : workspaceTab === 'calls' ? (
               <>
                 <View style={styles.workspaceSectionHead}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Recent calls</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Audio and video call activity for your account.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Refresh call history" disabled={loadingCalls} onPress={loadCallHistory} style={({ pressed }) => [styles.refreshButton, styles.callsRefreshButton, pressed && styles.pressed]}>{loadingCalls ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}<Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text></Pressable></View>
-                <View style={styles.callSummaryRow}><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: theme.text }]}>{callHistory.length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Total</Text></View><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: theme.accent }]}>{callHistory.filter((call) => call.created_by === currentUser?.id).length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Outgoing</Text></View><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: '#D14343' }]}>{callHistory.filter((call) => ['missed', 'declined', 'failed'].includes(call.status) || ['missed', 'declined'].includes(call.participant_status || '')).length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Missed</Text></View></View>
-                {loadingCalls && callHistory.length === 0 ? <ActivityIndicator color={theme.accent} style={styles.listLoader} /> : callHistory.length === 0 ? <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><Phone size={31} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>No previous calls</Text><Text style={[styles.emptyText, { color: theme.muted }]}>Completed and missed calls will appear here.</Text></View> : <View style={styles.workspaceConversationList}>{callHistory.map((call) => {
+                <View style={styles.callSummaryRow}><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: theme.text }]}>{callHistory.length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Total</Text></View><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: theme.accent }]}>{callHistory.filter((call) => call.created_by === currentUser?.id).length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Outgoing</Text></View><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: '#D14343' }]}>{callHistory.filter(isMissedCall).length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Missed</Text></View></View>
+                <View style={styles.segmentedControl}>{(['All calls', 'Missed', 'Outgoing'] as const).map((filter) =>
+                  <Segment key={filter} label={filter} selected={callFilter === filter} onPress={() => setCallFilter(filter)} />
+                )}</View>
+                {loadingCalls && callHistory.length === 0 ? <ActivityIndicator color={theme.accent} style={styles.listLoader} /> : visibleCalls.length === 0 ? <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><Phone size={31} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>{callHistory.length ? 'No calls match this filter' : 'No previous calls'}</Text><Text style={[styles.emptyText, { color: theme.muted }]}>{callHistory.length ? 'Choose another call history filter.' : 'Completed and missed calls will appear here.'}</Text></View> : <View style={styles.workspaceConversationList}>{visibleCalls.map((call) => {
                   const conversation = conversations.find((item) => item.id === call.conversation_id);
                   const outgoing = call.created_by === currentUser?.id;
                   const displayName = conversation?.conversation_type === 'group' ? conversation.group_name || conversation.title || 'Group call' : conversation ? [conversation.participant_first_name, conversation.participant_last_name].filter(Boolean).join(' ') : outgoing ? 'Outgoing call' : [call.caller_first_name, call.caller_last_name].filter(Boolean).join(' ') || 'Incoming call';
                   const endedAt = call.ended_at ? new Date(call.ended_at) : null; const startedAt = call.started_at ? new Date(call.started_at) : null; const durationSeconds = startedAt && endedAt ? Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000)) : 0;
-                  const missed = ['missed', 'declined', 'failed'].includes(call.status) || ['missed', 'declined'].includes(call.participant_status || '');
+                  const missed = isMissedCall(call);
                   return <Pressable key={call.id} accessibilityRole={conversation ? 'button' : undefined} accessibilityLabel={conversation ? `Open chat with ${displayName}` : undefined} disabled={!conversation} onPress={() => conversation && selectConversation(conversation)} style={({ pressed }) => [styles.callHistoryCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}><View style={[styles.callHistoryIcon, { backgroundColor: missed ? '#FCEAEA' : theme.surfaceAlt }]}>{missed ? <PhoneOff size={19} color="#D14343" /> : outgoing ? <PhoneOutgoing size={19} color={theme.accent} /> : <PhoneIncoming size={19} color={theme.accent} />}</View><View style={styles.userIdentity}><Text style={[styles.userName, { color: theme.text }]}>{displayName}</Text><Text style={[styles.userMeta, { color: missed ? '#D14343' : theme.muted }]}>{outgoing ? 'Outgoing' : 'Incoming'} · {call.call_type === 'video' ? 'Video' : 'Audio'}{durationSeconds ? ` · ${Math.floor(durationSeconds / 60)}m ${durationSeconds % 60}s` : ''}</Text><Text style={[styles.userMeta, { color: theme.muted }]}>{new Date(call.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</Text></View>{call.call_type === 'video' ? <Video size={18} color={theme.muted} /> : <Phone size={18} color={theme.muted} />}</Pressable>;
                 })}</View>}
               </>
             ) : (
-              <SettingsPanel token={token} ringtone={ringtone} uploadingPhoto={uploadingPhoto} onChangeProfilePhoto={changeProfilePhoto} onRingtoneChange={changeRingtone} onManageUsers={onManageUsers} onOpenStudio={onOpenStudio} onLogout={onLogout} />
+              <SettingsPanel token={token} user={currentUser} company={company} ringtone={ringtone} uploadingPhoto={uploadingPhoto}
+                onChangeProfilePhoto={changeProfilePhoto} onRingtoneChange={changeRingtone} onManageUsers={onManageUsers} onOpenStudio={onOpenStudio} onLogout={onLogout}
+                onPhotoRemoved={() => setCurrentUser((user) => user ? { ...user, profile_photo_url: null } : user)} />
             )}
           </View>
         </ScrollView>
-        {!isDesktopWorkspace ? <View style={[styles.workspaceBottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 8) }]}>{navButton('chats', true)}{navButton('calendar', true)}{navButton('calls', true)}{navButton('settings', true)}</View> : null}
+        {!isDesktopWorkspace ? <View style={[styles.workspaceBottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 8) }]}>{navButton('chats', true)}{navButton('people', true)}{navButton('calendar', true)}{navButton('calls', true)}{navButton('settings', true)}</View> : null}
       </View>
     </View>
   );
@@ -1426,8 +1619,11 @@ function CreateGroupScreen({ token, people, onCreated, onBack, onLogout }: { tok
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [memberIds, setMemberIds] = useState<string[]>([]);
+  const [memberQuery, setMemberQuery] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const matchingPeople = people.filter((person) => [person.first_name, person.last_name, person.job_title, ...(person.department_names ?? [])]
+    .filter(Boolean).join(' ').toLowerCase().includes(memberQuery.trim().toLowerCase()));
 
   function toggleMember(userId: string) {
     setMemberIds((current) => current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId]);
@@ -1468,8 +1664,10 @@ function CreateGroupScreen({ token, people, onCreated, onBack, onLogout }: { tok
           <Text style={styles.inputLabel}>Description (optional)</Text>
           <TextInput accessibilityLabel="Group description" value={description} onChangeText={setDescription} placeholder="What is this group for?" placeholderTextColor="#89939d" multiline maxLength={500} style={styles.descriptionInput} />
           <Text style={styles.inputLabel}>Members · {memberIds.length} selected</Text>
+          <Field label="Find group members" value={memberQuery} onChangeText={setMemberQuery} placeholder="Name, role, or department" />
           <View style={styles.groupMemberList}>
-            {people.map((person) => {
+            {!matchingPeople.length ? <Text style={{ color: theme.muted }}>No matching colleagues.</Text> : null}
+            {matchingPeople.map((person) => {
               const fullName = [person.first_name, person.last_name].filter(Boolean).join(' ');
               const selected = memberIds.includes(person.id);
               return (
@@ -1539,7 +1737,11 @@ function IncomingCallScreen({ token, call, callerPhotoUrl, busy, preserveAudioSe
   );
 }
 
-function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, onRingtoneChange, onManageUsers, onOpenStudio, onLogout }: { token: string; ringtone: RingtoneId; uploadingPhoto: boolean; onChangeProfilePhoto: () => Promise<void>; onRingtoneChange: (ringtone: RingtoneId) => void; onManageUsers?: () => void; onOpenStudio?: () => void; onLogout: () => Promise<void> }) {
+function SettingsPanel({ token, user, company, ringtone, uploadingPhoto, onChangeProfilePhoto, onRingtoneChange, onManageUsers, onOpenStudio, onLogout, onPhotoRemoved }: {
+  token: string; user: User | null; company: Company | null; ringtone: RingtoneId; uploadingPhoto: boolean;
+  onChangeProfilePhoto: () => Promise<void>; onRingtoneChange: (ringtone: RingtoneId) => void; onManageUsers?: () => void;
+  onOpenStudio?: () => void; onLogout: () => Promise<void>; onPhotoRemoved: () => void;
+}) {
   const [studioAccessToken, setStudioAccessToken] = useState<string | null>(null);
   const showStudioEntry = Boolean(onOpenStudio);
   useEffect(() => {
@@ -1560,6 +1762,8 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
   const [webPushState, setWebPushState] = useState<WebPushState | null>(null);
   const [updatingWebPush, setUpdatingWebPush] = useState(false);
   const [webPushError, setWebPushError] = useState('');
+  const [photoRemoval, setPhotoRemoval] = useState<'idle' | 'confirm' | 'working'>('idle');
+  const [photoError, setPhotoError] = useState('');
   const options: Array<{ id: ThemeId; name: string; description: string; colors: string[] }> = [
     { id: 'system', name: 'System default', description: 'Follow this device appearance', colors: [themePalettes.midnight.header, themePalettes.midnight.accent, '#FFFFFF'] },
     ...Object.values(themePalettes).map((palette) => ({ id: palette.id, name: palette.name, description: palette.description, colors: [palette.header, palette.accent, palette.surface] })),
@@ -1609,6 +1813,21 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
     setSection('menu');
   }
 
+  async function removePhoto() {
+    setPhotoRemoval('working');
+    setPhotoError('');
+    try {
+      await removeProfilePhoto(token);
+      onPhotoRemoved();
+    } catch (cause) {
+      setPhotoError(cause instanceof Error ? cause.message : 'Unable to remove the profile photo.');
+    } finally {
+      setPhotoRemoval('idle');
+    }
+  }
+
+  const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ');
+
   return (
     <View style={styles.listInner}>
           {section !== 'menu' ? <Pressable accessibilityRole="button" accessibilityLabel="Back to settings" onPress={goBack} style={({ pressed }) => [styles.settingsBackButton, pressed && styles.pressed]}><ChevronLeft size={18} color={theme.accent} /><Text style={[styles.compactSecondaryText, { color: theme.accent }]}>Settings</Text></Pressable> : null}
@@ -1617,16 +1836,26 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
               <View style={styles.settingsTitleRow}>
                 <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Settings size={24} color={theme.accent} /></View>
                 <View style={styles.flex}>
-                  <Text style={[styles.screenTitle, { color: theme.headerText }]}>Settings</Text>
-                  <Text style={[styles.screenSubtitle, { color: theme.muted }]}>Choose a section. More preferences can be added here later.</Text>
+                  <Text accessibilityRole="header" style={[styles.screenTitle, { color: theme.headerText }]}>Profile &amp; settings</Text>
+                  <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{company?.name || 'Workspace preferences'}</Text>
                 </View>
               </View>
               <View style={styles.settingsMenu}>
-                <Pressable accessibilityRole="button" accessibilityLabel="Upload or change profile photo" disabled={uploadingPhoto} onPress={onChangeProfilePhoto} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
-                  <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}>{uploadingPhoto ? <ActivityIndicator size="small" color={theme.accent} /> : <UserCheck size={24} color={theme.accent} />}</View>
-                  <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>Profile photo</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>{uploadingPhoto ? 'Uploading your photo…' : 'Upload or update your own photo'}</Text></View>
+                <Pressable accessibilityRole="button" accessibilityLabel="Upload or change profile photo" disabled={uploadingPhoto || photoRemoval !== 'idle'} onPress={onChangeProfilePhoto} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
+                  {uploadingPhoto ? <ActivityIndicator size="small" color={theme.accent} /> : <ProfileAvatar token={token} photoUrl={user?.profile_photo_url} initials={companyInitials(fullName)} />}
+                  <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>{fullName || 'Profile photo'}</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>{uploadingPhoto ? 'Uploading your photo…' : [user?.username ? `@${user.username}` : user?.mobile_number, 'Change profile photo'].filter(Boolean).join(' · ')}</Text></View>
                   <ChevronRight size={21} color={theme.muted} />
                 </Pressable>
+                {photoError ? <FeedbackMessage type="error" message={photoError} /> : null}
+                {user?.profile_photo_url ? <View style={styles.titleActions}>
+                  {photoRemoval === 'confirm' ? <Pressable accessibilityRole="button" onPress={() => setPhotoRemoval('idle')} style={styles.secondaryButton}>
+                    <Text style={styles.secondaryButtonText}>Keep photo</Text>
+                  </Pressable> : null}
+                  <Pressable accessibilityRole="button" disabled={uploadingPhoto || photoRemoval === 'working'}
+                    onPress={() => photoRemoval === 'confirm' ? void removePhoto() : setPhotoRemoval('confirm')} style={styles.secondaryButton}>
+                    <Text style={styles.secondaryButtonText}>{photoRemoval === 'confirm' ? 'Confirm remove photo' : photoRemoval === 'working' ? 'Removing…' : 'Remove profile photo'}</Text>
+                  </Pressable>
+                </View> : null}
                 {onManageUsers ? <Pressable accessibilityRole="button" accessibilityLabel="Open user management" onPress={onManageUsers} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
                   <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><ShieldCheck size={24} color={theme.accent} /></View>
                   <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>User management</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>Assign admins, edit details, or delete users</Text></View>
@@ -1712,24 +1941,97 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
   );
 }
 
-function ConversationInboxScreen({ token, conversations, onSelect, onBack }: { token: string; conversations: ConversationSummary[]; onSelect: (conversation: ConversationSummary) => void; onBack: () => void }) {
+function ConversationInboxScreen({ token, conversations, userId, onSelect, onRefresh, onOpenActivity, onBack }: {
+  token: string; conversations: ConversationSummary[]; userId?: string;
+  onSelect: (conversation: ConversationSummary) => void; onRefresh: () => Promise<void>;
+  onOpenActivity: (tab: 'calendar' | 'calls') => void; onBack: () => void;
+}) {
   const { theme } = useTheme();
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [error, setError] = useState('');
+  const [meetingInvites, setMeetingInvites] = useState<Meeting[]>([]);
+  const [missedCalls, setMissedCalls] = useState<Call[]>([]);
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([getMeetings(token), getCallHistory(token)]).then(([meetings, calls]) => {
+      if (!active) return;
+      if (meetings.status === 'fulfilled') setMeetingInvites(meetings.value.filter((item) => item.status === 'scheduled'
+        && item.participants?.some((participant) => participant.id === userId && participant.status === 'invited')).slice(0, 5));
+      if (calls.status === 'fulfilled') setMissedCalls(calls.value.filter((item) =>
+        item.created_by !== userId && (item.participant_status === 'missed' || item.status === 'missed')).slice(0, 5));
+    });
+    return () => { active = false; };
+  }, [token, userId]);
+  const unread = conversations.filter((item) => Number(item.unread_count) > 0);
   const recentConversations = [...conversations]
-    .filter((conversation) => conversation.last_message_id || conversation.last_message_at)
+    .filter((conversation) => (conversation.last_message_id || conversation.last_message_at) && (!unreadOnly || Number(conversation.unread_count) > 0))
     .sort((left, right) => (right.last_message_at || '').localeCompare(left.last_message_at || ''));
+
+  async function markAllRead() {
+    if (clearing || !unread.length) return;
+    setClearing(true);
+    setError('');
+    try {
+      const results = await Promise.allSettled(unread.map(({ id }) => markConversationRead(token, id)));
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'fulfilled') await dismissConversationNotifications(unread[index].id).catch(() => {});
+      }
+      if (results.some(({ status }) => status === 'rejected')) setError('Some conversations could not be marked as read. Try again.');
+      await onRefresh();
+    } finally {
+      setClearing(false);
+    }
+  }
 
   return (
     <View style={[styles.flex, { backgroundColor: theme.page }]}>
       <ScreenHeader>
         <View style={styles.headerIdentity}>
           <IconButton label="Back to people" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark />
-          <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Recent messages</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Latest activity</Text></View>
+          <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Notifications</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Latest workspace activity</Text></View>
         </View>
       </ScreenHeader>
       <ScrollView contentContainerStyle={[styles.listPage, { backgroundColor: theme.page }]}>
         <View style={styles.listInner}>
+          <View style={styles.listTitleRow}>
+            <Text accessibilityRole="header" style={[styles.screenTitle, { color: theme.headerText }]}>Notifications</Text>
+            <Pressable accessibilityRole="button" disabled={clearing || !unread.length} onPress={() => void markAllRead()}
+              style={[styles.compactSecondaryButton, { backgroundColor: theme.surface, borderColor: theme.border, opacity: clearing || !unread.length ? 0.5 : 1 }]}>
+              <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>{clearing ? 'Marking messages…' : 'Mark all messages as read'}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.segmentedControl}>
+            <Segment label="All activity" selected={!unreadOnly} onPress={() => setUnreadOnly(false)} />
+            <Segment label={`Unread messages (${unread.length})`} selected={unreadOnly} onPress={() => setUnreadOnly(true)} />
+          </View>
+          {error ? <FeedbackMessage type="error" message={error} /> : null}
+          {!unreadOnly ? <>
+            {meetingInvites.map((item) => (
+              <Pressable key={item.id} accessibilityRole="button" onPress={() => onOpenActivity('calendar')}
+                style={[styles.inboxCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                <CalendarDays size={22} color={theme.accent} />
+                <View style={styles.userIdentity}>
+                  <Text style={[styles.userName, { color: theme.text }]}>Meeting invitation · {item.title}</Text>
+                  <Text style={[styles.inboxPreview, { color: theme.muted }]}>{new Date(item.starts_at).toLocaleString()}</Text>
+                </View>
+                <ChevronRight size={18} color={theme.accent} />
+              </Pressable>
+            ))}
+            {missedCalls.map((item) => (
+              <Pressable key={item.id} accessibilityRole="button" onPress={() => onOpenActivity('calls')}
+                style={[styles.inboxCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                <PhoneOff size={22} color={theme.accent} />
+                <View style={styles.userIdentity}>
+                  <Text style={[styles.userName, { color: theme.text }]}>Missed {item.call_type} call</Text>
+                  <Text style={[styles.inboxPreview, { color: theme.muted }]}>{[item.caller_first_name, item.caller_last_name].filter(Boolean).join(' ')} · {new Date(item.created_at).toLocaleString()}</Text>
+                </View>
+                <ChevronRight size={18} color={theme.accent} />
+              </Pressable>
+            ))}
+          </> : null}
           {recentConversations.length === 0 ? (
-            <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><MessageCircle size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>No recent messages</Text><Text style={[styles.emptyText, { color: theme.muted }]}>New chat messages will appear here.</Text></View>
+            <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><MessageCircle size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>{unreadOnly ? 'No unread messages' : 'No recent messages'}</Text><Text style={[styles.emptyText, { color: theme.muted }]}>New chat messages will appear here.</Text></View>
           ) : (
             <View style={styles.userList}>
               {recentConversations.map((item) => {
@@ -1839,8 +2141,15 @@ function VoiceMessagePlayer({ token, conversationId, attachment, mine, onSelect 
   );
 }
 
-function DirectChatScreen({ token, person, group, callBusy, onStartCall, onBack, onLogout }: { token: string; person?: DirectoryUser; group?: GroupConversation; callBusy: boolean; onStartCall: (callType: CallType, conversationId: string) => void; onBack: () => void; onLogout: () => Promise<void> }) {
+function DirectChatScreen({ token, person, group, callBusy, conversations, onSelectConversation, onStartCall, onBack, onLogout }: {
+  token: string; person?: DirectoryUser; group?: GroupConversation; callBusy: boolean; conversations: ConversationSummary[];
+  onSelectConversation: (item: ConversationSummary) => void;
+  onStartCall: (callType: CallType, conversationId: string) => void; onBack: () => void; onLogout: () => Promise<void>;
+}) {
   const { theme } = useTheme();
+  const { width } = useWindowDimensions();
+  const wideChat = Platform.OS === 'web' && width >= 960;
+  const [chatRail, setChatRail] = useState<'direct' | 'group'>(group ? 'group' : 'direct');
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -2215,6 +2524,27 @@ function DirectChatScreen({ token, person, group, callBusy, onStartCall, onBack,
   }
 
   return (
+    <View style={[styles.workspaceShell, { backgroundColor: theme.page }]}>
+    {wideChat ? <ScrollView style={[styles.chatSideRail, { backgroundColor: theme.surface, borderColor: theme.border }]}
+      contentContainerStyle={styles.chatSideContent}>
+      <Text accessibilityRole="header" style={[styles.userName, { color: theme.headerText }]}>Team chats</Text>
+      <View style={styles.segmentedControl}>
+        <Segment label="Direct" selected={chatRail === 'direct'} onPress={() => setChatRail('direct')} />
+        <Segment label="Groups" selected={chatRail === 'group'} onPress={() => setChatRail('group')} />
+      </View>
+      {conversations.filter((item) => item.conversation_type === chatRail).map((item) => {
+        const active = item.id === conversationId;
+        return <Pressable key={item.id} accessibilityRole="button" accessibilityState={{ selected: active }}
+          disabled={sending || sendingVoice || uploading || recorderState.isRecording}
+          onPress={() => { if (!active) onSelectConversation(item); }}
+          style={[styles.chatRailItem, { borderColor: theme.border, backgroundColor: active ? theme.surfaceAlt : theme.surface }]}>
+          <Text numberOfLines={1} style={[styles.userName, { color: theme.text }]}>{forwardTargetName(item)}</Text>
+          <Text numberOfLines={1} style={[styles.inboxPreview, { color: theme.muted }]}>
+            {item.last_message_type === 'audio' ? 'Voice message' : item.last_message_content || (item.last_message_type ? 'Attachment' : 'Conversation started')}
+          </Text>
+        </Pressable>;
+      })}
+    </ScrollView> : null}
     <View style={[styles.flex, { backgroundColor: theme.page }]}>
       <ScreenHeader>
         <View style={styles.headerIdentity}>
@@ -2296,6 +2626,10 @@ function DirectChatScreen({ token, person, group, callBusy, onStartCall, onBack,
             ) : messages.map((message) => {
               const mine = message.sender_id === currentUser?.id;
               const selected = selectedMessageIds.has(message.id);
+              const receipts = group && mine ? message.group_receipts : null;
+              const readers = receipts?.readBy ?? [];
+              const receiptLabel = readers.length ? `Read by ${readers.slice(0, 2).join(', ')}${readers.length > 2 ? ` +${readers.length - 2}` : ''}`
+                : receipts?.total ? `Delivered to ${receipts.delivered}/${receipts.total}` : '';
               return (
                 <View key={message.id} style={[styles.messageRow, mine ? styles.messageRowMine : styles.messageRowTheirs]}>
                   <Pressable
@@ -2325,9 +2659,10 @@ function DirectChatScreen({ token, person, group, callBusy, onStartCall, onBack,
                         <Text
                           accessibilityLabel={`Message ${message.delivery_status || 'sent'}`}
                           style={[styles.messageTicks, message.delivery_status === 'read' ? styles.messageTicksRead : styles.messageTicksPending]}
-                        >{message.delivery_status === 'sent' || !message.delivery_status ? '✓' : '✓✓'}</Text>
+                        >{message.delivery_status === 'sent' || !message.delivery_status ? '✓ Sent' : message.delivery_status === 'read' ? '✓✓ Read' : '✓✓ Delivered'}</Text>
                       ) : null}
                     </View>
+                    {receiptLabel ? <Text style={[styles.messageTime, { color: theme.onAccent }]}>{receiptLabel}</Text> : null}
                   </Pressable>
                 </View>
               );
@@ -2385,6 +2720,7 @@ function DirectChatScreen({ token, person, group, callBusy, onStartCall, onBack,
         </View>
       )}
     </View>
+    </View>
   );
 }
 
@@ -2395,6 +2731,7 @@ function UserListScreen({
   onOpenStudio,
   onPeople,
   onEdit,
+  onSwitchOrganization,
   onLogout,
 }: {
   token: string;
@@ -2403,6 +2740,7 @@ function UserListScreen({
   onOpenStudio: () => void;
   onPeople: () => void;
   onEdit: (user: User) => void;
+  onSwitchOrganization: () => void;
   onLogout: () => Promise<void>;
 }) {
   const { selection, theme, setTheme } = useTheme();
@@ -2413,8 +2751,15 @@ function UserListScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [staffQuery, setStaffQuery] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [managingDepartments, setManagingDepartments] = useState(false);
   const [error, setError] = useState('');
   const darkMode = selection === 'dark' || (selection === 'system' && theme.id === 'dark');
+  const staffDepartments = [...new Set(users.flatMap((user) => user.department_names ?? []))].sort();
+  const visibleUsers = users.filter((user) => (!departmentFilter || user.department_names?.includes(departmentFilter))
+    && [user.first_name, user.last_name, user.username, user.mobile_number, user.job_title].filter(Boolean).join(' ')
+      .toLowerCase().includes(staffQuery.trim().toLowerCase()));
 
   async function loadUsers(showRefresh = false) {
     if (showRefresh) setRefreshing(true);
@@ -2487,6 +2832,7 @@ function UserListScreen({
           </View>
         </View>
         <View style={styles.headerActions}>
+          <IconButton label="Switch organization" onPress={onSwitchOrganization} icon={<Building2 size={20} color={theme.accent} />} />
           <IconButton label={darkMode ? 'Use light mode' : 'Use dark mode'} onPress={() => setTheme(darkMode ? 'midnight' : 'dark')} icon={darkMode ? <Sun size={20} color="#ffffff" /> : <Moon size={20} color="#ffffff" />} dark />
           <IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark />
         </View>
@@ -2496,7 +2842,7 @@ function UserListScreen({
           <View style={styles.listTitleRow}>
             <View style={styles.flex}>
               <Text style={[styles.screenTitle, { color: theme.headerText }]}>Users</Text>
-              <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{users.length} account{users.length === 1 ? '' : 's'} in this company</Text>
+              <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{visibleUsers.length} of {users.length} accounts in this company</Text>
             </View>
             <View style={styles.titleActions}>
               {onOpenCompany ? (
@@ -2521,29 +2867,35 @@ function UserListScreen({
           </View>
 
           {error ? <FeedbackMessage type="error" message={error} /> : null}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Refresh users"
-            disabled={refreshing}
-            onPress={() => loadUsers(true)}
-            style={({ pressed }) => [styles.refreshButton, pressed && styles.pressed]}
-          >
-            {refreshing ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}
-            <Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text>
-          </Pressable>
+          <View style={styles.listTitleRow}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: managingDepartments }} onPress={() => setManagingDepartments(!managingDepartments)}
+              style={[styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
+              <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>{managingDepartments ? 'Hide departments' : 'Manage departments'}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Refresh users" disabled={refreshing}
+              onPress={() => loadUsers(true)} style={({ pressed }) => [styles.refreshButton, pressed && styles.pressed]}>
+              {refreshing ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}
+              <Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text>
+            </Pressable>
+          </View>
+          {managingDepartments ? <DepartmentManagement token={token} onChange={() => void loadUsers(true)} /> : null}
+          <Field label="Search staff" value={staffQuery} onChangeText={setStaffQuery} placeholder="Name, username, mobile, or job title" />
+          {staffDepartments.length ? <View style={[styles.titleActions, { justifyContent: 'flex-start' }]}>
+            {['', ...staffDepartments].map((name) => <Segment key={name} label={name || 'All departments'}
+              selected={departmentFilter === name} onPress={() => setDepartmentFilter(name)} />)}
+          </View> : null}
 
           {loading ? (
             <ActivityIndicator color={theme.accent} style={styles.listLoader} />
-          ) : users.length === 0 ? (
+          ) : visibleUsers.length === 0 ? (
             <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}>
               <Users size={30} color={theme.muted} />
-              <Text style={[styles.emptyTitle, { color: theme.text }]}>No users yet</Text>
-              <Text style={[styles.emptyText, { color: theme.muted }]}>Create the first employee account for this company.</Text>
+              <Text style={[styles.emptyTitle, { color: theme.text }]}>{users.length ? 'No matching staff' : 'No users yet'}</Text>
+              <Text style={[styles.emptyText, { color: theme.muted }]}>{users.length ? 'Try another name or department.' : 'Create the first employee account for this company.'}</Text>
             </View>
           ) : (
             <View style={styles.userList}>
-              {users.map((user) => {
+              {visibleUsers.map((user) => {
                 const isCurrentUser = user.id === currentUser?.id;
                 const isActive = user.status === 'active';
                 const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ');
@@ -2594,6 +2946,8 @@ function UserListScreen({
 function EditUserScreen({
   token,
   user,
+  canChangeStatus,
+  onStatusChanged,
   onSaved,
   onPassword,
   onBack,
@@ -2601,6 +2955,8 @@ function EditUserScreen({
 }: {
   token: string;
   user: User;
+  canChangeStatus: boolean;
+  onStatusChanged: (user: User) => void;
   onSaved: (user: User) => void;
   onPassword: () => void;
   onBack: () => void;
@@ -2625,6 +2981,8 @@ function EditUserScreen({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<FieldName, string>>>({});
+  const [confirmStatus, setConfirmStatus] = useState(false);
+  const [statusBusy, setStatusBusy] = useState(false);
 
   useEffect(() => {
     Promise.all([getDepartments(token), getCurrentCompany(token)])
@@ -2678,6 +3036,22 @@ function EditUserScreen({
       else setError(saveError instanceof ApiError ? saveError.message : 'The user details could not be saved.');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function changeStatus() {
+    if (statusBusy || !canChangeStatus) return;
+    setStatusBusy(true);
+    setError('');
+    try {
+      const updated = await updateUserStatus(token, user.id, user.status === 'active' ? 'suspended' : 'active');
+      onStatusChanged({ ...user, status: updated.status });
+      setConfirmStatus(false);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 401) await onLogout();
+      else setError(cause instanceof Error ? cause.message : 'Unable to update account status.');
+    } finally {
+      setStatusBusy(false);
     }
   }
 
@@ -2742,6 +3116,23 @@ function EditUserScreen({
                   <View style={styles.flex}><Text style={styles.passwordShortcutTitle}>Account password</Text><Text style={styles.passwordShortcutText}>Set a new password for this user.</Text></View>
                   <Pressable accessibilityRole="button" onPress={onPassword} style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}><KeyRound size={16} color="#146A5A" /><Text style={styles.secondaryButtonText}>Change password</Text></Pressable>
                 </View>
+                {user.status === 'active' && user.role !== 'super_admin' ? <StudioMemberAccess token={token} userId={user.id} /> : null}
+                {canChangeStatus ? <View style={styles.passwordShortcut}>
+                  <View style={styles.flex}>
+                    <Text style={styles.passwordShortcutTitle}>Account status · {user.status}</Text>
+                    <Text style={styles.passwordShortcutText}>{confirmStatus && user.status === 'active' ? 'A suspended user cannot sign in or use Studio.' : 'Manage this user’s access to the organization.'}</Text>
+                  </View>
+                  {confirmStatus ? <View style={styles.titleActions}>
+                    <Pressable accessibilityRole="button" disabled={statusBusy} onPress={() => setConfirmStatus(false)} style={styles.secondaryButton}>
+                      <Text style={styles.secondaryButtonText}>Cancel</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" disabled={statusBusy} onPress={() => void changeStatus()} style={styles.secondaryButton}>
+                      <Text style={styles.secondaryButtonText}>{user.status === 'active' ? 'Confirm suspend' : 'Confirm activate'}</Text>
+                    </Pressable>
+                  </View> : <Pressable accessibilityRole="button" onPress={() => setConfirmStatus(true)} style={styles.secondaryButton}>
+                    <Text style={styles.secondaryButtonText}>{user.status === 'active' ? 'Suspend user' : 'Activate user'}</Text>
+                  </Pressable>}
+                </View> : null}
                 <View style={styles.footerActions}><PrimaryButton label="Save changes" loading={submitting} onPress={handleSave} icon={<Check size={19} color="#ffffff" />} /></View>
               </>
             )}
@@ -2805,7 +3196,7 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
 }) {
   const { theme } = useTheme();
   const [form, setForm] = useState<NewCompanyInput>({
-    name: '', slug: '', country: '', timezone: 'Asia/Riyadh', departments: [],
+    name: '', slug: '', country: '', timezone: 'Asia/Riyadh', departments: [], studioEnabled: false,
     admin: { firstName: '', lastName: '', loginMethod: 'mobile', dialCode: '+966', mobileNumber: '', username: '', email: '', password: '' },
   });
   const [departmentText, setDepartmentText] = useState('Management');
@@ -2813,7 +3204,7 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  function updateCompany(field: keyof Omit<NewCompanyInput, 'admin' | 'departments'>, value: string) {
+  function updateCompany(field: keyof Omit<NewCompanyInput, 'admin' | 'departments' | 'studioEnabled'>, value: string) {
     setForm((current) => ({ ...current, [field]: value }));
   }
   function updateAdmin(field: keyof NewCompanyInput['admin'], value: string) {
@@ -2867,7 +3258,15 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
           {form.admin.loginMethod === 'mobile' ? <PhoneIdentityField label="Admin mobile number *" dialCode={form.admin.dialCode} onDialCodeChange={(value) => updateAdmin('dialCode', value)} value={form.admin.mobileNumber} onChangeText={(value) => updateAdmin('mobileNumber', value)} /> : <Field label="Admin username *" value={form.admin.username} onChangeText={(value) => updateAdmin('username', value)} autoCapitalize="none" icon={<Users size={18} color="#6E5058" />} />}
           <Field label="Admin email" value={form.admin.email} onChangeText={(value) => updateAdmin('email', value)} keyboardType="email-address" autoCapitalize="none" icon={<Mail size={18} color="#6E5058" />} />
           <Field label="Temporary password *" value={form.admin.password} onChangeText={(value) => updateAdmin('password', value)} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color="#4d5964" /> : <Eye size={19} color="#4d5964" />} />} />
-          <View style={styles.footerActions}><PrimaryButton label="Open company" loading={submitting} onPress={handleCreateCompany} icon={<Building2 size={19} color="#ffffff" />} /></View>
+          <View style={styles.passwordShortcut}>
+            <View style={styles.flex}>
+              <Text style={styles.passwordShortcutTitle}>Enable Social Media Studio</Text>
+              <Text style={styles.passwordShortcutText}>Allow the organization to use Studio alongside Team chat, calls, and meetings.</Text>
+            </View>
+            <Switch accessibilityLabel="Enable Social Media Studio" disabled={submitting} value={Boolean(form.studioEnabled)}
+              onValueChange={(studioEnabled) => setForm((current) => ({ ...current, studioEnabled }))} />
+          </View>
+          <View style={styles.footerActions}><PrimaryButton label="Create organization" loading={submitting} onPress={handleCreateCompany} icon={<Building2 size={19} color="#ffffff" />} /></View>
         </View></ScrollView>
       </KeyboardAvoidingView>
     </View>
@@ -3371,6 +3770,7 @@ const styles = StyleSheet.create({
   companyChoiceName: { color: '#2C1820', fontSize: 15, fontWeight: '700' },
   companyChoiceRole: { color: '#6E5058', fontSize: 12, marginTop: 3 },
   companyChoiceArrow: { color: '#146A5A', fontSize: 28, lineHeight: 30 },
+  companySwitchCard: { padding: 18, gap: 14 },
   backToLoginButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
   backToLoginText: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
   phoneInputRow: { minHeight: 48, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', flexDirection: 'row', alignItems: 'center' },
@@ -3400,6 +3800,9 @@ const styles = StyleSheet.create({
   workspaceShell: { flex: 1, flexDirection: 'row' },
   workspaceMain: { flex: 1, minWidth: 0 },
   workspaceSidebar: { width: 232, paddingHorizontal: 14, paddingBottom: 18 },
+  chatSideRail: { width: 248, flexGrow: 0, borderRightWidth: 1 },
+  chatSideContent: { padding: 14, gap: 10 },
+  chatRailItem: { minHeight: 58, justifyContent: 'center', borderWidth: 1, borderRadius: 8, padding: 10, gap: 3 },
   workspaceBrand: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 8, paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.10)' },
   workspaceBrandMark: { width: 38, height: 38, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   workspaceBrandMarkText: { fontSize: 13, fontWeight: '900' },

@@ -1,6 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { createElement, useEffect, useState } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ArrowLeft, Eye, ImagePlus } from 'lucide-react-native';
 import {
   addStudioPostDestination, getStudioPosts, getStudioSocialAccounts, loadStudioMedia, previewStudioTranslation, reviewStudioPost,
   saveStudioPost, studioPlatformLabels, submitStudioPost, type StudioPost, type StudioSocialAccount,
@@ -9,9 +10,15 @@ import { useTheme } from './theme';
 import StudioClipConversion from './StudioClipConversion';
 import StudioLanguages from './StudioLanguages';
 
+export type StudioMediaKind = 'image' | 'video' | 'any';
+const mediaKinds = {
+  image: { types: ['image/jpeg', 'image/png'], hint: 'JPEG or PNG, up to 25 MB', choose: 'Choose photo' },
+  video: { types: ['video/mp4'], hint: 'MP4, up to 25 MB', choose: 'Choose video' },
+  any: { types: ['image/jpeg', 'image/png', 'video/mp4'], hint: 'JPEG, PNG or MP4, up to 25 MB', choose: 'Choose photo or video' },
+};
 const statusLabels = { draft: 'Draft', in_review: 'In review', changes_requested: 'Changes requested', approved: 'Approved' };
 
-export default function StudioPosts({ token, userId, companyAdmin, canEdit, canReview, canTranslate, languages, onDestinationAdded }: {
+export default function StudioPosts({ token, userId, companyAdmin, canEdit, canReview, canTranslate, languages, onDestinationAdded, startNew = null, reviewOnly = false }: {
   token: string;
   userId: string;
   companyAdmin: boolean;
@@ -20,11 +27,15 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   canTranslate: boolean;
   languages: Record<string, string>;
   onDestinationAdded: () => void;
+  startNew?: StudioMediaKind | null;
+  reviewOnly?: boolean;
 }) {
   const { theme } = useTheme();
+  const wideEditor = useWindowDimensions().width >= 1100;
   const [posts, setPosts] = useState<StudioPost[]>([]);
   const [hasMore, setHasMore] = useState(false);
-  const [editing, setEditing] = useState<StudioPost | 'new' | null>(null);
+  const [editing, setEditing] = useState<StudioPost | 'new' | null>(startNew && canEdit ? 'new' : null);
+  const [mediaKind, setMediaKind] = useState<StudioMediaKind>(startNew ?? 'any');
   const [file, setFile] = useState<File>();
   const [caption, setCaption] = useState('');
   const [translation, setTranslation] = useState('');
@@ -37,6 +48,15 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   const [notice, setNotice] = useState('');
   const [targets, setTargets] = useState<StudioSocialAccount[]>([]);
   const [choosing, setChoosing] = useState<string | null>(null);
+  const [editorAccounts, setEditorAccounts] = useState<StudioSocialAccount[]>([]);
+  const [accountError, setAccountError] = useState('');
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountRevision, setAccountRevision] = useState(0);
+  const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
+  const [customCaptions, setCustomCaptions] = useState<Record<string, string>>({});
+  const [activeAccount, setActiveAccount] = useState('');
+  const [showEditorPreview, setShowEditorPreview] = useState(false);
+  const editorOpen = Boolean(editing);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -48,6 +68,20 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
     }).finally(() => { if (active) setPending(false); });
     return () => { active = false; };
   }, [token]);
+
+  useEffect(() => {
+    if (!editorOpen || Platform.OS !== 'web') return;
+    let active = true;
+    setAccountsLoading(true);
+    setAccountError('');
+    getStudioSocialAccounts(token).then(({ accounts }) => {
+      if (active) setEditorAccounts(accounts.filter((account) => companyAdmin
+        || account.grants.some((grant) => grant.userId === userId && grant.role === 'editor')));
+    }).catch((cause: unknown) => {
+      if (active) setAccountError(cause instanceof Error ? cause.message : 'Unable to load social accounts.');
+    }).finally(() => { if (active) setAccountsLoading(false); });
+    return () => { active = false; };
+  }, [editorOpen, companyAdmin, userId, token, accountRevision]);
 
   async function chooseDestination(post: StudioPost) {
     await run(async () => {
@@ -80,77 +114,191 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
 
   function edit(post: StudioPost | 'new' | null) {
     setEditing(post);
+    setMediaKind('any');
     setCaption(post && post !== 'new' ? post.caption : '');
     setFile(undefined);
     setTranslation('');
+    setError('');
+    setSelectedAccounts([]);
+    setCustomCaptions({});
+    setActiveAccount('');
+    setShowEditorPreview(false);
   }
 
   function updatePost(post: StudioPost) {
     setPosts((items) => [post, ...items.filter(({ id }) => id !== post.id)]);
   }
 
-  function action(label: string, onPress: () => void, disabled = pending) {
-    return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, { borderColor: theme.border, opacity: disabled ? 0.5 : 1 }]}>
-      <Text style={{ color: theme.accent }}>{label}</Text>
+  function action(label: string, onPress: () => void, disabled = pending, primary = false) {
+    return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, {
+      borderColor: primary ? theme.accent : theme.border, backgroundColor: primary ? theme.accent : 'transparent', opacity: disabled ? 0.5 : 1,
+    }]}>
+      <Text style={{ color: primary ? theme.onAccent : theme.accent }}>{label}</Text>
     </Pressable>;
   }
 
   const inputStyle = [styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.page }];
   const card = [styles.card, { backgroundColor: theme.surface, borderColor: theme.border }];
   const targetName = languages[target] || 'English';
+  const visiblePosts = reviewOnly ? posts.filter((post) => post.status === 'in_review') : posts;
   const videoSource = file ? (/\.mp4$/i.test(file.name) ? file : undefined)
     : editing && editing !== 'new' && editing.media_type === 'video/mp4' ? editing.id : undefined;
   if (Platform.OS !== 'web') return <View style={card}><Text style={{ color: theme.text }}>Open Nexochat in a web browser to upload and review Studio posts.</Text></View>;
 
+  if (editing) {
+    const draft = editing === 'new' ? undefined : editing;
+    const account = editorAccounts.find(({ id }) => id === activeAccount);
+    const editorCaption = activeAccount ? customCaptions[activeAccount] ?? caption : caption;
+    const captionLabel = account ? `Caption for @${account.handle}` : 'Post caption';
+    const mediaName = file?.name || draft?.media_name;
+    const cannotSave = pending || !mediaName || Boolean(selectedAccounts.length && (accountsLoading || accountError));
+    function changeCaption(value: string) {
+      if (activeAccount) setCustomCaptions((items) => ({ ...items, [activeAccount]: value }));
+      else setCaption(value);
+      setTranslation('');
+    }
+    function selectAccount(id: string) {
+      if (selectedAccounts.includes(id)) {
+        setSelectedAccounts(selectedAccounts.filter((value) => value !== id));
+        if (activeAccount === id) setActiveAccount('');
+      } else {
+        setSelectedAccounts([...selectedAccounts, id]);
+        setActiveAccount(id);
+      }
+      setTranslation('');
+    }
+    function save(submit: boolean) {
+      void run(async () => {
+        const destinationBatch = selectedAccounts.length ? {
+          destinations: selectedAccounts.map((accountId) => ({ accountId, caption: customCaptions[accountId] ?? caption })),
+          submit, version: draft?.cursor_time,
+        } : undefined;
+        const { post } = await saveStudioPost(token, caption, file, draft?.id, destinationBatch);
+        updatePost(post);
+        edit(null);
+        if (destinationBatch) onDestinationAdded();
+        setNotice(submit ? 'Destination versions submitted for review.' : destinationBatch ? 'Draft and destination versions saved.' : 'Draft saved.');
+      });
+    }
+    const mediaPreview = (
+      <View style={[card, wideEditor && styles.previewColumn]}>
+        <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>
+          {account ? `${studioPlatformLabels[account.platform]} preview` : 'Post preview'}
+        </Text>
+        {account ? <Text style={{ color: theme.muted }}>@{account.handle}</Text> : null}
+        {file ? <SelectedStudioMedia key={`${file.name}:${file.lastModified}:${file.size}`} file={file} />
+          : draft ? <StudioMedia key={draft.cursor_time} token={token} post={draft} />
+            : <View style={[styles.previewPlaceholder, { backgroundColor: theme.surfaceAlt }]}><ImagePlus color={theme.muted} size={28} /><Text style={{ color: theme.muted }}>Choose media to preview it.</Text></View>}
+        {editorCaption ? <Text selectable style={[styles.previewCaption, { color: theme.text }]}>{editorCaption}</Text> : null}
+      </View>
+    );
+    return (
+      <View style={styles.editor}>
+        <View style={styles.editorHeader}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back to drafts" disabled={pending} onPress={() => edit(null)} style={styles.iconButton}>
+            <ArrowLeft size={20} color={theme.accent} />
+          </Pressable>
+          <View style={styles.editorHeading}>
+            <Text accessibilityRole="header" style={[styles.editorTitle, { color: theme.text }]}>{draft ? 'Edit draft' : 'New post'}</Text>
+            <Text style={{ color: theme.muted }}>{selectedAccounts.length} {selectedAccounts.length === 1 ? 'destination' : 'destinations'}</Text>
+          </View>
+          {!wideEditor ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showEditorPreview }}
+            accessibilityLabel={showEditorPreview ? 'Hide post preview' : 'Show post preview'} onPress={() => setShowEditorPreview(!showEditorPreview)} style={styles.iconButton}>
+            <Eye size={20} color={theme.accent} />
+          </Pressable> : null}
+        </View>
+        {error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text> : null}
+        {showEditorPreview && !wideEditor ? mediaPreview : null}
+        <View style={wideEditor ? styles.editorColumns : styles.editor}>
+          <View style={[styles.editor, wideEditor && styles.editorFields]}>
+            <View style={card}>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Shared media</Text>
+              <Text style={{ color: theme.muted }}>{mediaName || mediaKinds[mediaKind].hint}</Text>
+              {action(mediaName ? 'Replace media' : mediaKinds[mediaKind].choose, () => void run(async () => {
+                const selected = await DocumentPicker.getDocumentAsync({ type: mediaKinds[mediaKind].types, multiple: false, base64: false });
+                if (selected.canceled) return;
+                const chosen = selected.assets[0].file;
+                if (!chosen) throw new Error('The selected file could not be read.');
+                if (chosen.size > 25 * 1024 * 1024) throw new Error('Choose a file up to 25 MB.');
+                setFile(chosen);
+              }))}
+            </View>
+            <View style={card}>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Target destinations</Text>
+              {accountsLoading ? <Text style={{ color: theme.muted }}>Loading social accounts…</Text> : null}
+              {accountError ? <>
+                <Text accessibilityRole="alert" style={{ color: theme.text }}>{accountError}</Text>
+                {action('Retry social accounts', () => setAccountRevision((value) => value + 1))}
+              </> : null}
+              {!accountsLoading && !accountError && !editorAccounts.length ? <Text style={{ color: theme.muted }}>No editable social accounts. You can still save a shared draft.</Text> : null}
+              {editorAccounts.map(({ id, platform, handle, display_name }) => {
+                const selected = selectedAccounts.includes(id);
+                const disabled = pending || (!selected && selectedAccounts.length >= 10);
+                return <Pressable key={id} accessibilityRole="checkbox" accessibilityLabel={`${studioPlatformLabels[platform]} @${handle}`}
+                  accessibilityState={{ checked: selected, disabled }} disabled={disabled} onPress={() => selectAccount(id)}
+                  style={[styles.account, { backgroundColor: selected ? theme.surfaceAlt : theme.surface, borderColor: selected ? theme.accent : theme.border, opacity: disabled ? 0.5 : 1 }]}>
+                  <Text style={{ color: theme.accent }}>{selected ? '✓' : '○'}</Text>
+                  <View style={styles.editorHeading}>
+                    <Text style={[styles.title, { color: theme.text }]}>{display_name}</Text>
+                    <Text style={{ color: theme.muted }}>{studioPlatformLabels[platform]} · @{handle}</Text>
+                  </View>
+                </Pressable>;
+              })}
+              {selectedAccounts.length ? <Text style={{ color: theme.muted }}>Saving destination versions locks the shared media and gives each account its own review.</Text> : null}
+            </View>
+            <View style={card}>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{selectedAccounts.length ? 'Adapt by destination' : 'Caption'}</Text>
+              {selectedAccounts.length ? <View style={styles.actions}>
+                {[{ id: '', label: 'Shared caption' }, ...editorAccounts.filter(({ id }) => selectedAccounts.includes(id)).map(({ id, handle }) => ({ id, label: `@${handle}` }))].map(({ id, label }) => (
+                  <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: activeAccount === id }} onPress={() => { setActiveAccount(id); setTranslation(''); }}
+                    disabled={pending} style={[styles.button, { borderColor: activeAccount === id ? theme.accent : theme.border, backgroundColor: activeAccount === id ? theme.surfaceAlt : theme.surface }]}>
+                    <Text style={{ color: theme.text }}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View> : null}
+              <View style={styles.captionHeader}>
+                <Text style={{ color: theme.text }}>{captionLabel}</Text>
+                <Text style={{ color: theme.muted }}>{editorCaption.length} / 2,200</Text>
+              </View>
+              <TextInput accessibilityLabel={captionLabel} placeholder="Write a caption" placeholderTextColor={theme.muted}
+                value={editorCaption} multiline maxLength={2200} editable={!pending} onChangeText={changeCaption} style={inputStyle} />
+              {canTranslate ? <StudioLanguages options={languages} value={target} disabled={pending} onChange={(value) => { setTarget(value); setTranslation(''); }} /> : null}
+              {canTranslate && editorCaption.trim() ? action(`Translate caption to ${targetName}`, () => void run(async () => {
+                const { results } = await previewStudioTranslation(token, editorCaption, target);
+                const result = results.find((item) => item.provider === 'openai' && item.status === 'ok');
+                if (result?.status !== 'ok') throw new Error('Translation is unavailable. Try again.');
+                setTranslation(result.translation);
+              })) : null}
+              {translation ? <View style={card}>
+                <Text selectable style={{ color: theme.text }}>{translation}</Text>
+                {action('Use translated caption', () => changeCaption(translation), pending || translation.length > 2200)}
+              </View> : null}
+              {canTranslate ? <StudioClipConversion key={file ? `${file.name}:${file.lastModified}:${file.size}` : 'saved'} token={token}
+                videoSource={videoSource} target={target} language={targetName} caption={editorCaption} useCaption={changeCaption} /> : null}
+            </View>
+          </View>
+          {wideEditor ? mediaPreview : null}
+        </View>
+        <View style={[styles.actions, styles.editorActions]}>
+          {action('Save draft', () => save(false), cannotSave, !selectedAccounts.length)}
+          {selectedAccounts.length ? action('Submit for review', () => save(true), cannotSave, true) : null}
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={card}>
-      <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Studio posts</Text>
-      <Text style={{ color: theme.muted }}>Create a draft with a photo or video, then add a version for each social account you want to publish to.</Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{reviewOnly ? 'Posts awaiting review' : 'Studio posts'}</Text>
+      {!reviewOnly ? <Text style={{ color: theme.muted }}>Create a draft with a photo or video, then add a version for each social account you want to publish to.</Text> : null}
       <View style={styles.actions}>
         {canEdit && !editing ? action('Create post', () => edit('new')) : null}
         {action('Refresh posts', () => void run(() => loadPage()))}
       </View>
-      {editing ? (
-        <View style={card}>
-          <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{editing === 'new' ? 'Create post' : 'Edit post'}</Text>
-          <Text style={{ color: theme.muted }}>{file?.name || (editing !== 'new' ? editing.media_name : 'JPEG, PNG or MP4, up to 25 MB')}</Text>
-          {action(file || editing !== 'new' ? 'Replace media' : 'Choose photo or video', () => void run(async () => {
-            const selected = await DocumentPicker.getDocumentAsync({ type: ['image/jpeg', 'image/png', 'video/mp4'], multiple: false, base64: false });
-            if (selected.canceled) return;
-            const chosen = selected.assets[0].file;
-            if (!chosen) throw new Error('The selected file could not be read.');
-            if (chosen.size > 25 * 1024 * 1024) throw new Error('Choose a file up to 25 MB.');
-            setFile(chosen);
-          }))}
-          <TextInput accessibilityLabel="Post caption" placeholder="Write the shared caption" placeholderTextColor={theme.muted} value={caption} multiline maxLength={2200} editable={!pending} onChangeText={(text) => { setCaption(text); setTranslation(''); }} style={inputStyle} />
-          {canTranslate ? <StudioLanguages options={languages} value={target} disabled={pending} onChange={(value) => { setTarget(value); setTranslation(''); }} /> : null}
-          {canTranslate && caption.trim() ? action(`Translate caption to ${targetName}`, () => void run(async () => {
-            const { results } = await previewStudioTranslation(token, caption, target);
-            const result = results.find((item) => item.provider === 'openai' && item.status === 'ok');
-            if (result?.status !== 'ok') throw new Error('Translation is unavailable. Try again.');
-            setTranslation(result.translation);
-          })) : null}
-          {translation ? <View style={card}>
-            <Text selectable style={{ color: theme.text }}>{translation}</Text>
-            {action('Use translated caption', () => { setCaption(translation); setTranslation(''); }, pending || translation.length > 2200)}
-          </View> : null}
-          {canTranslate ? <StudioClipConversion key={file ? `${file.name}:${file.lastModified}:${file.size}` : 'saved'} token={token}
-            videoSource={videoSource} target={target} language={targetName} caption={caption} useCaption={(value) => { setCaption(value); setTranslation(''); }} /> : null}
-          <View style={styles.actions}>
-            {action(editing === 'new' ? 'Save draft' : 'Save changes', () => void run(async () => {
-              const { post } = await saveStudioPost(token, caption, file, editing === 'new' ? undefined : editing.id);
-              updatePost(post);
-              edit(null);
-              setNotice('Draft saved.');
-            }), pending || (editing === 'new' && !file))}
-            {action('Cancel', () => edit(null))}
-          </View>
-        </View>
-      ) : null}
       {error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text> : null}
       {notice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>{notice}</Text> : null}
-      {!posts.length && !pending && !error ? <Text style={{ color: theme.muted }}>No Studio posts yet.</Text> : null}
-      {posts.map((post) => {
+      {!visiblePosts.length && !pending && !error ? <Text style={{ color: theme.muted }}>{reviewOnly ? 'No posts awaiting review on this page.' : 'No Studio posts yet.'}</Text> : null}
+      {visiblePosts.map((post) => {
         const ownsDraft = canEdit && (companyAdmin || post.created_by === userId);
         const editable = ownsDraft && !post.destination_mode && ['draft', 'changes_requested'].includes(post.status);
         return (
@@ -209,6 +357,25 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   );
 }
 
+function SelectedStudioMedia({ file }: { file: File }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  return url ? <StudioMediaPreview url={url} name={file.name} video={file.type === 'video/mp4' || /\.mp4$/i.test(file.name)} /> : null;
+}
+
+function StudioMediaPreview({ url, name, video }: { url: string; name: string; video: boolean }) {
+  const { theme } = useTheme();
+  const [error, setError] = useState('');
+  if (error) return <Text style={{ color: theme.muted }}>{error}</Text>;
+  return video
+    ? createElement('video', { src: url, controls: true, playsInline: true, 'aria-label': name, style: { width: '100%', maxHeight: 480 }, onError: () => setError('This video could not be played.') })
+    : <Image accessibilityLabel={name} source={{ uri: url }} resizeMode="contain" style={{ width: '100%', height: 300 }} onError={() => setError('This photo could not be opened.')} />;
+}
+
 function StudioMedia({ token, post }: { token: string; post: StudioPost }) {
   const { theme } = useTheme();
   const [url, setUrl] = useState('');
@@ -225,9 +392,7 @@ function StudioMedia({ token, post }: { token: string; post: StudioPost }) {
   }, [post.id, token]);
 
   if (!url || error) return <Text style={{ color: theme.muted }}>{error || 'Loading media…'}</Text>;
-  return post.media_type === 'video/mp4'
-    ? createElement('video', { src: url, controls: true, playsInline: true, 'aria-label': post.media_name, style: { width: '100%', maxHeight: 480 }, onError: () => setError('This video could not be played.') })
-    : <Image accessibilityLabel={post.media_name} source={{ uri: url }} resizeMode="contain" style={{ width: '100%', height: 300 }} onError={() => setError('This photo could not be opened.')} />;
+  return <StudioMediaPreview url={url} name={post.media_name} video={post.media_type === 'video/mp4'} />;
 }
 
 const styles = StyleSheet.create({
@@ -236,4 +401,17 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   button: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44, borderRadius: 10, borderWidth: 1, paddingHorizontal: 12 },
   input: { minHeight: 88, borderWidth: 1, borderRadius: 10, padding: 12, textAlignVertical: 'top' },
+  editor: { gap: 14 },
+  editorHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  editorHeading: { flex: 1, gap: 3 },
+  editorTitle: { fontSize: 21, fontWeight: '700' },
+  iconButton: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
+  editorColumns: { flexDirection: 'row', gap: 18, alignItems: 'flex-start' },
+  editorFields: { flex: 3, minWidth: 0 },
+  previewColumn: { flex: 2, minWidth: 0 },
+  previewPlaceholder: { minHeight: 160, alignItems: 'center', justifyContent: 'center', gap: 10, borderRadius: 10 },
+  previewCaption: { paddingVertical: 8, lineHeight: 20 },
+  account: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 8, padding: 10 },
+  captionHeader: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
+  editorActions: { justifyContent: 'flex-end' },
 });

@@ -34,14 +34,14 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
       INSERT INTO users (company_id, first_name, username, password_hash, role, studio_roles)
       VALUES ($1, $2, $2, 'unused', $3, $4) RETURNING id`,
     [tenant.id, username, role, roles]);
-    return { ...actor, token: jwt.sign({ sub: actor.id, companyId: tenant.id }, process.env.JWT_SECRET) };
+    return { ...actor, token: jwt.sign({ sub: actor.id, companyId: tenant.id, role }, process.env.JWT_SECRET) };
   }
   const admin = await user(company, 'admin', 'company_admin');
   const editor = await user(company, 'editor', 'user', ['editor']);
   const reviewer = await user(company, 'reviewer');
   const publisher = await user(company, 'publisher');
   const outsider = await user(otherCompany, 'outsider', 'company_admin');
-  const app = request(createApp(db));
+  const app = request(createApp({ query: db.query.bind(db) }));
   const api = (actor, method, path) => app[method]('/api/studio' + path).set('Authorization', 'Bearer ' + actor.token);
   const accountInput = { platform: 'instagram', displayName: 'Studio test', handle: '@studio.test' };
   await api(editor, 'post', '/social-accounts').send(accountInput).expect(403);
@@ -105,4 +105,83 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const untouched = destinations.find((item) => item.id === secondId);
   assert.equal(untouched.status, 'draft');
   assert.equal(untouched.scheduled_at, null);
+
+  const batch = {
+    submit: true,
+    destinations: [
+      { accountId: account.id, caption: 'Caption for the first account' },
+      { accountId: second.id, caption: 'Caption for the second account' }
+    ]
+  };
+  const before = await db.query('SELECT count(*) FROM studio_posts WHERE company_id = $1', [company.id]);
+  await upload(clip).field('destinationBatch', JSON.stringify(batch)).expect(403);
+  assert.deepEqual((await db.query('SELECT count(*) FROM studio_posts WHERE company_id = $1', [company.id])).rows, before.rows);
+  await upload(clip).field('destinationBatch', JSON.stringify({ ...batch, destinations: [batch.destinations[0], batch.destinations[0]] })).expect(400);
+  const { body: { post: multi } } = await api(admin, 'post', '/posts').field('caption', 'Shared copy')
+    .field('destinationBatch', JSON.stringify(batch))
+    .attach('media', clip, { filename: 'multi.mp4', contentType: 'video/mp4' }).expect(201);
+  assert.equal(multi.destination_mode, true);
+  const multiDestinations = (await api(admin, 'get', '/post-destinations').expect(200)).body.destinations
+    .filter((item) => item.post_id === multi.id);
+  assert.equal(multiDestinations.length, 2);
+  for (const { accountId, caption } of batch.destinations) {
+    const item = multiDestinations.find(({ account_id }) => account_id === accountId);
+    assert.equal(item.caption, caption);
+    assert.equal(item.status, 'in_review');
+  }
+  const selection = multiDestinations.map(({ id, version }) => ({ id, version }));
+  const updateBatch = (actor, action, items, extra) => api(actor, 'patch', '/post-destinations/batch')
+    .send({ action, postId: multi.id, destinations: items, ...extra });
+  await updateBatch(reviewer, 'approve', selection).expect(409);
+  await updateBatch(admin, 'approve', [selection[0], { ...selection[1], version: 2 }]).expect(409);
+  assert.equal((await updateBatch(admin, 'approve', selection).expect(200)).body.ids.length, 2);
+  const approvedSelection = selection.map(({ id, version }) => ({ id, version: version + 1 }));
+  await updateBatch(publisher, 'schedule', approvedSelection, { scheduledAt }).expect(409);
+  assert.equal((await updateBatch(admin, 'schedule', approvedSelection, { scheduledAt }).expect(200)).body.ids.length, 2);
+  const scheduled = (await api(admin, 'get', '/post-destinations').expect(200)).body.destinations
+    .filter(({ post_id }) => post_id === multi.id);
+  assert.ok(scheduled.every((item) => item.status === 'approved' && item.scheduled_at === scheduledAt && item.version === 3));
+  const { body: { post: sharedDraft } } = await upload(clip).expect(201);
+  const adapt = (version) => api(editor, 'put', `/posts/${sharedDraft.id}`).field('caption', 'Updated shared copy')
+    .field('destinationBatch', JSON.stringify({ ...batch, submit: false, destinations: [batch.destinations[0]], version }));
+  await adapt('2020-01-01T00:00:00Z').expect(409);
+  assert.equal((await adapt(sharedDraft.cursor_time).expect(200)).body.post.destination_mode, true);
+  const adapted = (await api(editor, 'get', '/post-destinations').expect(200)).body.destinations
+    .find(({ post_id }) => post_id === sharedDraft.id);
+  assert.equal(adapted.status, 'draft');
+  assert.equal(adapted.caption, batch.destinations[0].caption);
+
+  const workspace = (actor, method, path) => app[method]('/api' + path).set('Authorization', 'Bearer ' + actor.token);
+  const { body: { department } } = await workspace(admin, 'post', '/departments').send({ name: 'Creative' }).expect(201);
+  const renameDepartment = (actor) => workspace(actor, 'patch', `/departments/${department.id}`)
+    .send({ name: 'Content team', description: 'Studio staff', status: 'inactive' });
+  await renameDepartment(editor).expect(403);
+  await renameDepartment(outsider).expect(404);
+  const { body: { department: renamed } } = await renameDepartment(admin).expect(200);
+  assert.equal(renamed.name, 'Content team');
+  assert.equal(renamed.status, 'inactive');
+
+  const { rows: [conversation] } = await db.query(`INSERT INTO conversations (company_id, created_by, conversation_type, title)
+    VALUES ($1, $2, 'group', 'Group test') RETURNING id`, [company.id, editor.id]);
+  await db.query('INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2), ($1, $3), ($1, $4)',
+    [conversation.id, editor.id, reviewer.id, publisher.id]);
+  const { rows: [message] } = await db.query(`INSERT INTO messages (company_id, conversation_id, sender_id, content)
+    VALUES ($1, $2, $3, 'Group receipt test') RETURNING id`, [company.id, conversation.id, editor.id]);
+  await db.query("INSERT INTO message_statuses (message_id, user_id, status) VALUES ($1, $2, 'read'), ($1, $3, 'delivered')",
+    [message.id, reviewer.id, publisher.id]);
+  const messages = (actor) => workspace(actor, 'get', `/conversations/${conversation.id}/messages`);
+  const senderView = await messages(editor).expect(200);
+  assert.deepEqual(senderView.body.messages[0].group_receipts, { total: 2, delivered: 2, readBy: ['reviewer'] });
+  assert.equal((await messages(reviewer).expect(200)).body.messages[0].group_receipts, null);
+  await messages(outsider).expect(404);
+
+  const meetingInput = { startsAt: scheduledAt, durationMinutes: 30, title: 'Studio check-in', participantIds: [editor.id] };
+  await workspace(admin, 'post', '/meetings').send({ ...meetingInput, joinUrl: 'https://user:pass@example.com/room' }).expect(400);
+  const { body: { meeting } } = await workspace(admin, 'post', '/meetings')
+    .send({ ...meetingInput, joinUrl: 'https://example.com/room' }).expect(201);
+  assert.equal(meeting.join_url, 'https://example.com/room');
+  assert.equal((await workspace(editor, 'get', '/meetings').expect(200)).body.meetings[0].id, meeting.id);
+  assert.deepEqual((await workspace(outsider, 'get', '/meetings').expect(200)).body.meetings, []);
+  const changedMeeting = await workspace(admin, 'put', `/meetings/${meeting.id}`).send({ ...meetingInput, joinUrl: null }).expect(200);
+  assert.equal(changedMeeting.body.meeting.join_url, null);
 });

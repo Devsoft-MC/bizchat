@@ -30,11 +30,13 @@ function canTranslate({ enabled, role, roles }) {
 
 export function createStudioRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
   router.use(asyncHandler(async (request, _response, next) => {
     const { sub, companyId } = request.auth;
     const result = await db.query(
-      `SELECT c.id, c.name, c.timezone, ${enabledSetting} AS enabled, u.role, u.studio_roles AS roles
+      `SELECT c.id, c.name, c.timezone, ${enabledSetting} AS enabled, u.role, u.studio_roles AS roles,
+              ARRAY(SELECT DISTINCT r.role FROM studio_social_account_roles r
+                    WHERE r.company_id = c.id AND r.user_id = u.id) AS account_roles
        FROM users u JOIN companies c ON c.id = u.company_id
        WHERE u.id = $1 AND u.company_id = $2 AND u.status = 'active' AND c.status = 'active'`,
       [sub, companyId]
@@ -55,13 +57,19 @@ export function createStudioRouter(db) {
   }
 
   router.get('/', (request, response) => {
-    const { id, name, timezone, enabled, role, roles } = request.studio;
+    const { id, name, timezone, enabled, role, roles, account_roles: accountRoles = [] } = request.studio;
+    const organizationAdmin = role === 'company_admin';
+    const workspace = enabled && role !== 'super_admin';
     response.json({
       company: { id, name, timezone, enabled },
       userId: request.auth.sub,
       roles: enabled ? roles : [],
       canManageCompanies: role === 'super_admin',
       canManageMembers: enabled && role === 'company_admin',
+      canAccessWorkspace: workspace && (organizationAdmin || roles.length > 0 || accountRoles.length > 0),
+      canCreate: workspace && (organizationAdmin || roles.includes('editor')),
+      canReview: workspace && (organizationAdmin || roles.includes('approver') || accountRoles.includes('approver')),
+      canPublish: workspace && (organizationAdmin || accountRoles.includes('publisher')),
       translationLanguages: studioLanguages,
       translationProviders: canTranslate(request.studio) ? studioTranslationProviders : null
     });
@@ -74,7 +82,11 @@ export function createStudioRouter(db) {
 
   router.get('/companies', requireRole('super_admin'), asyncHandler(async (_request, response) => {
     const result = await db.query(
-      `SELECT c.id, c.name, c.slug, ${enabledSetting} AS enabled
+      `SELECT c.id, c.name, c.slug, c.timezone, ${enabledSetting} AS enabled,
+              (SELECT count(*)::integer FROM users u WHERE u.company_id = c.id AND u.status = 'active') AS staff_count,
+              (SELECT concat_ws(' ', u.first_name, u.last_name) FROM users u
+               WHERE u.company_id = c.id AND u.role = 'company_admin' AND u.status = 'active'
+               ORDER BY (u.id = c.created_by) DESC NULLS LAST, u.created_at, u.id LIMIT 1) AS admin_name
        FROM companies c WHERE c.status = 'active' ORDER BY c.name, c.slug`
     );
     response.json({ companies: result.rows });

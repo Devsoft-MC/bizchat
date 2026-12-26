@@ -53,7 +53,7 @@ async function withTransaction(db, callback) {
 
 export function createDevicesRouter(db) {
   const router = Router();
-  router.use(authenticate);
+  router.use(authenticate(db));
 
   router.get('/web-push-config', asyncHandler(async (_request, response) => {
     response.json({
@@ -66,7 +66,7 @@ export function createDevicesRouter(db) {
     const { pushToken, deviceType, deviceName } = request.body;
     const saved = await db.query(
       `WITH source AS (
-         SELECT mobile_number, email
+         SELECT account_link_id
          FROM users
          WHERE id = $1 AND company_id = $2 AND status = 'active'
        ), linked_users AS (
@@ -76,9 +76,7 @@ export function createDevicesRouter(db) {
            ON target.status = 'active'
           AND (
             (target.id = $1 AND target.company_id = $2)
-            OR
-            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
-            OR (source.email IS NOT NULL AND target.email = source.email)
+            OR target.account_link_id = source.account_link_id
           )
          JOIN companies company ON company.id = target.company_id AND company.status = 'active'
        ), updated AS (
@@ -121,30 +119,12 @@ export function createDevicesRouter(db) {
 
   router.delete('/push-token', validate(revokePushTokenSchema), asyncHandler(async (request, response) => {
     const result = await db.query(
-      `WITH source AS (
-         SELECT mobile_number, email
-         FROM users
-         WHERE id = $1 AND company_id = $2
-       ), linked_users AS (
-         SELECT target.id AS user_id, target.company_id
-         FROM source
-         JOIN users target
-           ON (
-            (target.id = $1 AND target.company_id = $2)
-            OR
-            (source.mobile_number IS NOT NULL AND target.mobile_number = source.mobile_number)
-            OR (source.email IS NOT NULL AND target.email = source.email)
-          )
-       )
-       UPDATE user_devices device
+      // Only the device itself knows its token. Signing out silences it for every account.
+      `UPDATE user_devices
        SET status = 'revoked', last_active_at = now(), updated_at = now()
-       FROM linked_users linked
-       WHERE device.company_id = linked.company_id
-         AND device.user_id = linked.user_id
-         AND device.push_token = $3
-         AND device.status <> 'revoked'
-       RETURNING device.id`,
-      [request.auth.sub, request.auth.companyId, request.body.pushToken]
+       WHERE push_token = $1 AND status <> 'revoked'
+       RETURNING id`,
+      [request.body.pushToken]
     );
     response.json({ revoked: Boolean(result.rows[0]) });
   }));
