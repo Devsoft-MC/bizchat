@@ -8,7 +8,12 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   process.env.DATABASE_URL ??= 'postgresql://localhost/unused';
   process.env.JWT_SECRET ??= 'studio_workflow_test_secret';
   process.env.STUDIO_OPENAI_API_KEY = 'test-only';
+  process.env.STUDIO_META_APP_ID = '123';
+  process.env.STUDIO_META_APP_SECRET = 'test-only';
+  process.env.STUDIO_INSTAGRAM_CONFIG_ID = '456';
+  process.env.STUDIO_SOCIAL_TOKEN_KEY = '12'.repeat(32);
   const { createApp } = await import('../src/app.js');
+  const { publishDue } = await import('../src/lib/studio-publisher.js');
   const db = new pg.Client({
     database: process.env.STUDIO_TEST_DATABASE,
     host: process.env.PGHOST,
@@ -199,4 +204,74 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.deepEqual((await workspace(outsider, 'get', '/meetings').expect(200)).body.meetings, []);
   const changedMeeting = await workspace(admin, 'put', `/meetings/${meeting.id}`).send({ ...meetingInput, joinUrl: null }).expect(200);
   assert.equal(changedMeeting.body.meeting.join_url, null);
+
+  const connectPath = `/social-accounts/${account.id}/instagram/connect`;
+  await api(editor, 'post', connectPath).expect(403);
+  const { body: authorization } = await api(admin, 'post', connectPath).expect(200);
+  const login = new URL(authorization.url);
+  assert.equal(login.origin + login.pathname, 'https://www.facebook.com/dialog/oauth');
+  assert.equal(login.searchParams.get('config_id'), '456');
+  const state = login.searchParams.get('state');
+  const complete = (actor, code) => api(actor, 'post', '/instagram/complete').send({ code, state });
+  await complete(outsider, 'code').expect(400);
+
+  let handle = 'another.account';
+  let publishCalls = 0;
+  const meta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
+    const url = new URL(resource);
+    assert.equal(url.origin, 'https://graph.facebook.com');
+    switch (url.pathname) {
+      case '/v27.0/oauth/access_token':
+        assert.equal(url.searchParams.get('redirect_uri'), login.searchParams.get('redirect_uri'));
+        return Response.json({ access_token: 'mock-system-token' });
+      case '/v27.0/me':
+        assert.equal(options.headers.Authorization, 'Bearer mock-system-token');
+        return Response.json({ client_business_id: '200' });
+      case '/v27.0/me/assigned_instagram_accounts':
+        return Response.json({ data: [{ id: '201', username: handle }] });
+      case '/v27.0/201/media': {
+        const media = new URL(JSON.parse(options.body).video_url);
+        const response = await app.get('/api/' + media.pathname.split('/api/').at(-1)).expect(200);
+        assert.deepEqual(response.body, clip);
+        return Response.json({ id: '202' });
+      }
+      case '/v27.0/202':
+        return Response.json({ status_code: 'FINISHED' });
+      case '/v27.0/201/media_publish':
+        publishCalls++;
+        return Response.json({ id: '203' });
+      case '/v27.0/203':
+        return Response.json({ permalink: 'https://www.instagram.com/reel/test/' });
+      default:
+        throw new Error(`Unexpected Meta path ${url.pathname}`);
+    }
+  });
+  await complete(admin, 'wrong-account').expect(409);
+  handle = account.handle;
+  await complete(admin, 'approved-account').expect(200);
+  const { rows: [connection] } = await db.query('SELECT * FROM studio_social_connections WHERE account_id = $1', [account.id]);
+  assert.equal(connection.provider_business_id, '200');
+  assert.equal(connection.expires_at, null);
+  assert.notEqual(connection.token_encrypted, 'mock-system-token');
+
+  const { body: { post: automaticPost } } = await upload(clip).expect(201);
+  const { body: { id: automaticId } } = await api(editor, 'post', '/post-destinations')
+    .send({ postId: automaticPost.id, accountId: account.id, caption: 'Automatic caption' }).expect(201);
+  const auto = (actor, action, version, extra) => api(actor, 'patch', `/post-destinations/${automaticId}`).send({ action, version, ...extra });
+  await auto(editor, 'submit', 1).expect(200);
+  await auto(reviewer, 'approve', 2).expect(200);
+  await auto(publisher, 'schedule', 3, { scheduledAt, autoPublish: true }).expect(200);
+  await publishDue(db);
+  await auto(publisher, 'publish_now', 4).expect(200);
+  await publishDue(db);
+  await db.query('UPDATE studio_post_destinations SET publish_next_at = now() WHERE id = $1', [automaticId]);
+  await publishDue(db);
+  await publishDue(db);
+  const { body: history } = await api(publisher, 'get', '/post-destinations').expect(200);
+  const automatic = history.destinations.find((item) => item.id === automaticId);
+  assert.equal(automatic.status, 'published');
+  assert.equal(automatic.live_url, 'https://www.instagram.com/reel/test/');
+  assert.equal(publishCalls, 1);
+  meta.mock.restore();
+  await api(admin, 'delete', `/social-accounts/${account.id}/instagram`).expect(204);
 });

@@ -496,7 +496,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
         const studio = Boolean(access?.canAccessWorkspace);
         setCurrentUser(user);
         setHasStudio(studio);
-        setSection('home');
+        setSection(Platform.OS === 'web' && window.location.pathname === '/instagram-connect' ? 'accounts' : 'home');
         if (!openingLink.current) setScreen(user.role === 'super_admin' ? 'platform' : studio ? 'workspace' : 'people');
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) await onLogout();

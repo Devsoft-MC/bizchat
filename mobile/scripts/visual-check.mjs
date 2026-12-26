@@ -20,7 +20,8 @@ const mockIncomingCall = process.env.BIZCHAT_VISUAL_INCOMING_CALL === '1' || moc
 const mockVoice = process.env.BIZCHAT_VISUAL_VOICE === '1';
 const mockChatOffline = process.env.BIZCHAT_VISUAL_CHAT_OFFLINE === '1';
 const mockChat = process.env.BIZCHAT_VISUAL_CHAT === '1' || mockChatOffline || mockVoice;
-const mockCompanyAdmin = process.env.BIZCHAT_VISUAL_COMPANY_ADMIN === '1';
+const mockInstagram = process.env.BIZCHAT_VISUAL_INSTAGRAM === '1';
+const mockCompanyAdmin = process.env.BIZCHAT_VISUAL_COMPANY_ADMIN === '1' || mockInstagram;
 const mockLogin = process.env.BIZCHAT_VISUAL_LOGIN === '1';
 const mockAuthenticated = mockStudio || mockCompanyAdmin || mockAdmin || mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall;
 const webUrl = process.env.BIZCHAT_WEB_URL || 'http://localhost:8081';
@@ -33,7 +34,7 @@ const browser = await chromium.launch({
 
 try {
   const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || 390), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1,
-    ...(mockStudio && { timezoneId: 'UTC', serviceWorkers: 'block' }) });
+    ...((mockStudio || mockInstagram) && { timezoneId: 'UTC', serviceWorkers: 'block' }) });
   const browserErrors = [];
   const otherCompanyId = '11000000-0000-0000-0000-000000000000';
   const callResponses = [];
@@ -56,7 +57,7 @@ try {
       grants: [{ userId: user.id, role: 'publisher' }] };
     const studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
-    if (mockStudio) await page.routeWebSocket('**/*', (socket) => socket.close());
+    if (mockStudio || mockInstagram) await page.routeWebSocket('**/*', (socket) => socket.close());
     if (!mockLogin) await page.addInitScript(({ tokenKey, companyKey, companyValue }) => {
       window.localStorage.setItem(tokenKey, 'visual-check-token');
       window.localStorage.setItem(companyKey, JSON.stringify(companyValue));
@@ -91,19 +92,31 @@ try {
         return;
       }
       if ((mockStudio || mockCompanyAdmin) && path.startsWith('/api/studio')) {
+        if (mockInstagram && path.endsWith('/instagram/connect')) {
+          await route.fulfill({ json: { url: new URL('/instagram-connect?code=mock-code&state=mock-state', webUrl).href } });
+          return;
+        }
+        if (mockInstagram && path === '/api/studio/instagram/complete') {
+          const { code, state } = route.request().postDataJSON();
+          if (code !== 'mock-code' || state !== 'mock-state') throw new Error('Unexpected Instagram callback');
+          studioAccount.connection_status = 'connected';
+          studioDestination.can_auto_publish = true;
+          await route.fulfill({ json: { accountId: studioAccount.id, username: studioAccount.handle } });
+          return;
+        }
         const data = {
           '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: false,
             canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
             translationProviders: mockStudioHome ? { openai: false, mayura: false } : null, translationLanguages: {} },
           '/api/studio/posts': { posts: [], hasMore: false },
-          '/api/studio/social-accounts': { accounts: [studioAccount] },
+          '/api/studio/social-accounts': { accounts: [studioAccount], instagramAvailable: mockInstagram },
           '/api/studio/members': { members: [] },
           '/api/studio/post-destinations': { destinations: [studioDestination] },
         };
         if (method === 'PATCH' && path === '/api/studio/post-destinations/test-destination') {
-          const { action, version, scheduledAt, liveUrl } = route.request().postDataJSON();
+          const { action, version, scheduledAt, liveUrl, autoPublish } = route.request().postDataJSON();
           if (version !== studioDestination.version) throw new Error('Unexpected destination version');
-          if (action === 'schedule') studioDestination.scheduled_at = scheduledAt;
+          if (action === 'schedule') Object.assign(studioDestination, { scheduled_at: scheduledAt, auto_publish: autoPublish });
           else if (action === 'cancel_schedule') studioDestination.scheduled_at = null;
           else if (action === 'publish_manually') Object.assign(studioDestination, {
             status: 'published_manually', live_url: liveUrl, published_at: new Date().toISOString(),
@@ -198,7 +211,25 @@ try {
   }
 
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
-  if (mockStudioHome) {
+  if (mockInstagram) {
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    await button('Social accounts').click();
+    await button('Connect Instagram').click();
+    await page.getByText('Connected @studio.test for automatic publishing.', { exact: true }).waitFor();
+    await button('Reconnect Instagram').waitFor();
+    if (new URL(page.url()).search) throw new Error('Instagram callback left its authorization code in the URL');
+    if (process.env.BIZCHAT_INSTAGRAM_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_INSTAGRAM_PREVIEW });
+    await button('Ready to publish').click();
+    await button('Open publication for preview.png').click();
+    await button('Publish to Instagram now').waitFor();
+    await button('Schedule automatic posting').click();
+    const planned = new Date(Date.now() + 300_000).toISOString().slice(0, 16).replace('T', ' ');
+    await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)').fill(planned);
+    await button('Save').click();
+    await page.getByText('Automatic posting planned for', { exact: false }).waitFor();
+    if (browserErrors.length) throw new Error(browserErrors.join('\n'));
+    console.log('Instagram callback, connection status, and automatic scheduling passed.');
+  } else if (mockStudioHome) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
     const heading = page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Divya$/ });

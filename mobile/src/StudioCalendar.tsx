@@ -45,7 +45,7 @@ export default function StudioCalendar({ items, timezone, onOpen }: {
   const byDay = new Map<string, Entry[]>();
 
   for (const item of items) {
-    const published = item.status === 'published_manually';
+    const published = item.status === 'published_manually' || item.status === 'published';
     if (published ? status === 'Scheduled' : status === 'Published') continue;
     const timestamp = published ? item.published_at : item.status === 'approved' ? item.scheduled_at : null;
     if (!timestamp) continue;

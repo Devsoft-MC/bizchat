@@ -108,10 +108,17 @@ taken from the signed JWT and is never accepted from client request data.
 
 ## Studio workflow verification
 
-Apply migrations 007 through 014 before deploying the Studio backend to an existing database.
-Approved destinations can be scheduled, rescheduled, or removed from the agenda by an authorized
-publisher. Scheduling sets a planned manual posting time. The publisher posts on the platform
-and records the live HTTPS link in Studio.
+Apply migrations 007 through 015 before deploying the Studio backend to an existing database.
+Publishers can schedule manual posting and record the live HTTPS link in Studio.
+For a connected Instagram account, they can also publish an approved destination immediately or schedule it for automatic publishing.
+
+To enable automatic Instagram publishing, configure `STUDIO_META_APP_ID`, `STUDIO_META_APP_SECRET`,
+`STUDIO_INSTAGRAM_CONFIG_ID`, and a persistent `STUDIO_SOCIAL_TOKEN_KEY` in the private backend environment.
+Use the parent Meta app credentials and the Instagram Unified Login configuration ID. The configuration
+must allow `instagram_content_publish`. Register the exact `STUDIO_INSTAGRAM_REDIRECT_URL` in Meta
+and keep `STUDIO_PUBLIC_API_URL` publicly reachable so Meta can fetch the media during publishing.
+In Studio web, an organization admin adds the exact Instagram handle and selects **Connect Instagram**.
+Use an authorized tester to verify login and publication before requesting access for other organizations.
 
 To include the Studio integration test, point the PostgreSQL `PGHOST`, `PGPORT`, and `PGUSER`
 settings at a disposable database cluster, then run `STUDIO_TEST_DATABASE=studio_test npm test`

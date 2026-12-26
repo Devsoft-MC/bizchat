@@ -14,6 +14,7 @@ import { createHealthRouter } from './routes/health.js';
 import { createMeetingsRouter } from './routes/meetings.js';
 import { createSetupRouter } from './routes/setup.js';
 import { createStudioRouter } from './routes/studio.js';
+import { createStudioMediaRouter } from './routes/studio-instagram.js';
 import { createUsersRouter } from './routes/users.js';
 
 export function createApp(db = pool) {
@@ -31,6 +32,7 @@ export function createApp(db = pool) {
   app.use('/api/meetings', createMeetingsRouter(db));
   app.use('/api/setup', createSetupRouter(db));
   app.use('/api/studio', createStudioRouter(db));
+  app.use('/api/studio-media', createStudioMediaRouter(db));
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/calls', createCallsRouter(db));
   app.use('/api/companies', createCompaniesRouter(db));

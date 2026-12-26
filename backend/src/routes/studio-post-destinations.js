@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
+import { instagramConfigured, instagramProblem } from '../lib/instagram.js';
 import { validate } from '../middleware/validate.js';
 
 const destinationParams = z.object({ destinationId: z.string().uuid() });
@@ -16,7 +17,7 @@ const batchFields = {
 };
 const batchInput = z.discriminatedUnion('action', [
   z.object({ ...batchFields, action: z.literal('approve') }),
-  z.object({ ...batchFields, action: z.literal('schedule'), scheduledAt: futureTimestamp })
+  z.object({ ...batchFields, action: z.literal('schedule'), scheduledAt: futureTimestamp, autoPublish: z.boolean().default(false) })
 ]);
 const createInput = z.object({ postId: z.string().uuid(), accountId: z.string().uuid(), caption });
 const actionInput = z.discriminatedUnion('action', [
@@ -24,7 +25,8 @@ const actionInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('submit'), version }),
   z.object({ action: z.literal('approve'), version }),
   z.object({ action: z.literal('request_changes'), version, note: z.string().trim().min(1).max(1000) }),
-  z.object({ action: z.literal('schedule'), version, scheduledAt: futureTimestamp }),
+  z.object({ action: z.literal('schedule'), version, scheduledAt: futureTimestamp, autoPublish: z.boolean().default(false) }),
+  z.object({ action: z.literal('publish_now'), version }),
   z.object({ action: z.literal('cancel_schedule'), version }),
   z.object({ action: z.literal('publish_manually'), version, liveUrl: z.string().trim().max(2048).url().refine((value) => {
     try {
@@ -36,14 +38,24 @@ const actionInput = z.discriminatedUnion('action', [
   }, 'Enter a public HTTPS post link') }),
 ]);
 
+// A post that is being sent to a platform cannot be changed until it finishes or fails.
+const idle = "d.publish_state IS DISTINCT FROM 'processing'";
+const resetPublishing = 'publish_state = NULL, publish_error = NULL, publish_attempts = 0, publish_next_at = NULL';
+const connected = `EXISTS (
+  SELECT 1 FROM studio_social_connections s JOIN studio_social_accounts sa ON sa.company_id = s.company_id AND sa.id = s.account_id
+  WHERE s.company_id = d.company_id AND s.account_id = d.account_id AND s.status = 'connected' AND sa.platform = 'instagram'
+    AND s.provider_config_id IS NOT NULL AND (s.expires_at IS NULL OR s.expires_at > now())
+)`;
+
 const actions = {
   edit: { role: 'editor', statuses: ['draft', 'changes_requested'], changes: 'caption = $8' },
   submit: { role: 'editor', statuses: ['draft', 'changes_requested'], changes: "status = 'in_review', reviewed_by = NULL, review_note = NULL" },
   approve: { role: 'approver', statuses: ['in_review'], changes: "status = 'approved', reviewed_by = $3" },
   request_changes: { role: 'approver', statuses: ['in_review'], changes: "status = 'changes_requested', reviewed_by = $3, review_note = $8" },
-  schedule: { role: 'publisher', statuses: ['approved'], changes: 'scheduled_at = $8::timestamptz', condition: '$8::timestamptz > clock_timestamp()' },
-  cancel_schedule: { role: 'publisher', statuses: ['approved'], changes: 'scheduled_at = NULL', condition: 'd.scheduled_at IS NOT NULL' },
-  publish_manually: { role: 'publisher', statuses: ['approved'], changes: "status = 'published_manually', published_by = $3, published_at = now(), live_url = $8" },
+  schedule: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = $8::timestamptz, auto_publish = $9::boolean, scheduled_by = $3, ${resetPublishing}`, condition: `$8::timestamptz > clock_timestamp() AND ${idle} AND (NOT $9::boolean OR ${connected})` },
+  publish_now: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = clock_timestamp(), auto_publish = true, scheduled_by = $3, ${resetPublishing}`, condition: `${idle} AND ${connected}` },
+  cancel_schedule: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = NULL, auto_publish = false, ${resetPublishing}`, condition: `d.scheduled_at IS NOT NULL AND ${idle}` },
+  publish_manually: { role: 'publisher', statuses: ['approved'], changes: `status = 'published_manually', published_by = $3, published_at = now(), live_url = $8, auto_publish = false, ${resetPublishing}`, condition: idle },
 };
 
 const permission = `($4::boolean OR EXISTS (
@@ -55,7 +67,7 @@ const canRead = `($3::boolean OR EXISTS (
   WHERE r.company_id = d.company_id AND r.account_id = d.account_id AND r.user_id = $2
     AND (r.role = 'editor'
       OR (r.role = 'approver' AND d.status <> 'draft')
-      OR (r.role = 'publisher' AND d.status IN ('approved', 'published_manually')))
+      OR (r.role = 'publisher' AND d.status IN ('approved', 'published_manually', 'published')))
 ))`;
 
 function requireEnabledStudio(request, _response, next) {
@@ -66,6 +78,24 @@ function requireEnabledStudio(request, _response, next) {
 }
 
 export function addStudioPostDestinationRoutes(router, db) {
+  // Catches anything Instagram would refuse while someone is still there to fix it. `target` is company, post or destination,
+  // user, administrator, role.
+  async function checkAutoPublish(target, column, ids) {
+    if (!instagramConfigured()) throw new AppError(503, 'instagram_unconfigured', 'Automatic Instagram posting is not set up on this server yet');
+    const { rows } = await db.query(
+      `SELECT d.caption, p.media_type, CASE WHEN p.media_type <> 'video/mp4' THEN p.media END AS media, ${connected} AS connected
+       FROM studio_post_destinations d JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
+       WHERE d.company_id = $1 AND d.${column} = $2 AND ${permission} AND d.status = 'approved'
+         AND ($6::uuid[] IS NULL OR d.id = ANY($6::uuid[]))`,
+      [...target, ids]
+    );
+    if (rows.some((row) => !row.connected)) throw new AppError(409, 'instagram_not_connected', 'Connect each Instagram account before posting automatically');
+    for (const { caption: copy, media_type: mediaType, media } of rows) {
+      const problem = await instagramProblem({ caption: copy, mediaType, media });
+      if (problem) throw new AppError(400, 'instagram_rejected', problem);
+    }
+  }
+
   router.use('/post-destinations', requireEnabledStudio, (_request, response, next) => {
     response.setHeader('Cache-Control', 'no-store');
     next();
@@ -74,7 +104,8 @@ export function addStudioPostDestinationRoutes(router, db) {
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
       `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url,
-              d.scheduled_at, d.published_at, p.caption AS source_caption, p.caption_align, p.created_by,
+              d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error,
+              ($4::boolean AND ${connected}) AS can_auto_publish, p.caption AS source_caption, p.caption_align, p.created_by,
               d.updated_at,
               ($3::boolean OR EXISTS (
                 SELECT 1 FROM studio_social_account_roles reviewer
@@ -87,7 +118,7 @@ export function addStudioPostDestinationRoutes(router, db) {
        JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
        WHERE d.company_id = $1 AND ${canRead}
        ORDER BY d.updated_at DESC, d.id DESC`,
-      [request.studio.id, request.auth.sub, request.studio.role === 'company_admin']
+      [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', instagramConfigured()]
     );
     response.json({ destinations: rows });
   }));
@@ -134,13 +165,14 @@ export function addStudioPostDestinationRoutes(router, db) {
   }));
 
   router.patch('/post-destinations/batch', validate(batchInput), asyncHandler(async (request, response) => {
-    const { action, postId, destinations, scheduledAt } = request.body;
+    const { action, postId, destinations, scheduledAt, autoPublish } = request.body;
     const config = actions[action];
     const params = [
       request.studio.id, postId, request.auth.sub, request.studio.role === 'company_admin',
       config.role, JSON.stringify(destinations), config.statuses,
     ];
-    if (scheduledAt !== undefined) params.push(scheduledAt);
+    if (scheduledAt !== undefined) params.push(scheduledAt, autoPublish);
+    if (autoPublish) await checkAutoPublish(params.slice(0, 5), 'post_id', destinations.map(({ id }) => id));
     const { rows } = await db.query(
       `WITH eligible AS MATERIALIZED (
          SELECT d.id FROM studio_post_destinations d
@@ -161,12 +193,14 @@ export function addStudioPostDestinationRoutes(router, db) {
   }));
 
   router.patch('/post-destinations/:destinationId', validate(destinationParams, 'params'), validate(actionInput), asyncHandler(async (request, response) => {
-    const { action, version: currentVersion, caption: copy, note, liveUrl, scheduledAt } = request.body;
+    const { action, version: currentVersion, caption: copy, note, liveUrl, scheduledAt, autoPublish } = request.body;
     const config = actions[action];
     const target = [request.studio.id, request.params.destinationId, request.auth.sub, request.studio.role === 'company_admin', config.role];
     const values = [...target, currentVersion, config.statuses];
     const value = copy ?? note ?? liveUrl ?? scheduledAt;
     if (value !== undefined) values.push(value);
+    if (action === 'schedule') values.push(autoPublish);
+    if (autoPublish || action === 'publish_now') await checkAutoPublish(target, 'id', null);
     const { rows: [destination] } = await db.query(
       `UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
        WHERE d.company_id = $1 AND d.id = $2 AND ${permission} AND d.version = $6 AND d.status = ANY($7::text[])

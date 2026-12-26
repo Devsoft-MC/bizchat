@@ -255,11 +255,26 @@ export type StudioSocialAccount = {
   platform: StudioPlatform;
   display_name: string;
   handle: string;
+  connection_status?: 'connected' | 'expired' | null;
   grants: Array<{ userId: string; role: StudioAccountRole }>;
 };
 
 export function getStudioSocialAccounts(token: string) {
-  return apiRequest<{ accounts: StudioSocialAccount[] }>('/studio/social-accounts', {}, token);
+  return apiRequest<{ accounts: StudioSocialAccount[]; instagramAvailable?: boolean }>('/studio/social-accounts', {}, token);
+}
+
+export function startStudioInstagramConnection(token: string, accountId: string) {
+  return apiRequest<{ url: string }>(`/studio/social-accounts/${accountId}/instagram/connect`, { method: 'POST' }, token);
+}
+
+export function completeStudioInstagramConnection(token: string, code: string, state: string) {
+  return apiRequest<{ username: string }>('/studio/instagram/complete', {
+    method: 'POST', body: JSON.stringify({ code, state }),
+  }, token);
+}
+
+export function disconnectStudioInstagram(token: string, accountId: string) {
+  return apiRequest<void>(`/studio/social-accounts/${accountId}/instagram`, { method: 'DELETE' }, token);
 }
 
 export function createStudioSocialAccount(token: string, input: { platform: StudioPlatform; displayName: string; handle: string }) {
@@ -337,20 +352,24 @@ export type StudioPostDestination = {
   can_approve?: boolean;
   media_name: string;
   media_type: StudioPost['media_type'];
-  status: StudioPost['status'] | 'published_manually';
+  status: StudioPost['status'] | 'published_manually' | 'published';
   version: number;
   review_note: string | null;
   live_url: string | null;
   scheduled_at: string | null;
   published_at: string | null;
+  auto_publish?: boolean;
+  can_auto_publish?: boolean;
+  publish_state?: 'processing' | 'failed' | null;
+  publish_error?: string | null;
 };
 
 export type StudioDestinationAction =
   | { action: 'edit'; caption: string }
   | { action: 'submit' | 'approve' }
   | { action: 'request_changes'; note: string }
-  | { action: 'schedule'; scheduledAt: string }
-  | { action: 'cancel_schedule' }
+  | { action: 'schedule'; scheduledAt: string; autoPublish?: boolean }
+  | { action: 'cancel_schedule' | 'publish_now' }
   | { action: 'publish_manually'; liveUrl: string };
 
 export function getStudioPostDestinations(token: string) {

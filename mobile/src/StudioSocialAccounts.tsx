@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
-  createStudioSocialAccount, getStudioSocialAccounts, setStudioSocialAccountRole, studioPlatformLabels,
+  completeStudioInstagramConnection, createStudioSocialAccount, disconnectStudioInstagram, getStudioSocialAccounts,
+  setStudioSocialAccountRole, startStudioInstagramConnection, studioPlatformLabels,
   type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
@@ -27,17 +28,70 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [instagramAvailable, setInstagramAvailable] = useState(false);
+  const [connectionMessage, setConnectionMessage] = useState('');
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || window.location.pathname !== '/instagram-connect') return;
+    const { searchParams } = new URL(window.location.href);
+    window.history.replaceState(null, '', '/');
+    const code = searchParams.get('code');
+    const state = searchParams.get('state');
+    if (!canManage || searchParams.has('error') || !code || !state) {
+      setConnectionMessage('Instagram authorization did not complete. Start again from the account in Studio.');
+      return;
+    }
+    setSaving(true);
+    completeStudioInstagramConnection(token, code, state)
+      .then(({ username }) => {
+        setConnectionMessage(`Connected @${username} for automatic publishing.`);
+        setRetry((value) => value + 1);
+      })
+      .catch((cause: unknown) => setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to connect Instagram.'))
+      .finally(() => setSaving(false));
+  }, [canManage, token]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
     getStudioSocialAccounts(token)
-      .then(({ accounts: items }) => { if (active) setAccounts(items); })
+      .then(({ accounts: items, instagramAvailable: available }) => {
+        if (active) {
+          setAccounts(items);
+          setInstagramAvailable(Boolean(available));
+        }
+      })
       .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load social accounts.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [token, retry]);
+
+  async function connectInstagram(account: StudioSocialAccount) {
+    setSaving(true);
+    setConnectionMessage('');
+    try {
+      const { url } = await startStudioInstagramConnection(token, account.id);
+      window.location.assign(url);
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to start Instagram login.');
+      setSaving(false);
+    }
+  }
+
+  async function disconnectInstagram(account: StudioSocialAccount) {
+    if (!window.confirm(`Disconnect @${account.handle}? Automatic posts require a connection.`)) return;
+    setSaving(true);
+    try {
+      await disconnectStudioInstagram(token, account.id);
+      setConnectionMessage(`Disconnected @${account.handle}.`);
+      setRetry((value) => value + 1);
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to disconnect Instagram.');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function addAccount() {
     setSaving(true);
@@ -87,7 +141,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
       <View style={styles.row}>
         <View>
           <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Publishing accounts</Text>
-          <Text style={{ color: theme.muted }}>{accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} set up for manual publishing</Text>
+          <Text style={{ color: theme.muted }}>{accounts.length} {accounts.length === 1 ? 'account' : 'accounts'}</Text>
         </View>
         {canManage ? (
           <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => setAdding(!adding)} style={styles.action}>
@@ -96,6 +150,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
         ) : null}
       </View>
       {loading ? <ActivityIndicator color={theme.accent} /> : null}
+      {connectionMessage ? <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>{connectionMessage}</Text> : null}
       {error ? (
         <View style={card}>
           <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text>
@@ -138,7 +193,23 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
         <View key={account.id} style={[card, wide && styles.accountColumn]}>
           <Text style={[styles.label, { color: theme.text }]}>{account.display_name}</Text>
           <Text style={{ color: theme.muted }}>{studioPlatformLabels[account.platform]} · @{account.handle}</Text>
-          <Text style={{ color: theme.muted }}>Manual publishing{canManage ? ` · ${new Set(account.grants.map(({ userId }) => userId)).size} assigned staff` : ''}</Text>
+          <Text style={{ color: theme.muted }}>
+            {account.connection_status === 'connected' ? 'Automatic publishing connected'
+              : account.connection_status === 'expired' ? 'Instagram reconnection required' : 'Manual publishing'}
+            {canManage ? ` · ${new Set(account.grants.map(({ userId }) => userId)).size} assigned staff` : ''}
+          </Text>
+          {canManage && Platform.OS === 'web' && account.platform === 'instagram' && instagramAvailable ? (
+            <>
+              <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void connectInstagram(account)} style={styles.action}>
+                <Text style={{ color: theme.accent }}>{account.connection_status ? 'Reconnect Instagram' : 'Connect Instagram'}</Text>
+              </Pressable>
+              {account.connection_status ? (
+                <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void disconnectInstagram(account)} style={styles.action}>
+                  <Text style={{ color: theme.accent }}>Disconnect Instagram</Text>
+                </Pressable>
+              ) : null}
+            </>
+          ) : null}
           {canManage ? (
             <Pressable accessibilityRole="button" accessibilityLabel={`Manage staff access for ${account.display_name}`}
               accessibilityState={{ expanded: selectedId === account.id }} onPress={() => {

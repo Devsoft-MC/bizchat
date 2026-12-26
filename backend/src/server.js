@@ -4,22 +4,27 @@ import { closeDatabase, pool } from './config/database.js';
 import { env } from './config/env.js';
 import { firebasePushConfigured, webPushConfigured } from './lib/push-notifications.js';
 import { liveKitConfigured } from './lib/livekit.js';
+import { instagramConfigured } from './lib/instagram.js';
+import { startStudioPublisher } from './lib/studio-publisher.js';
 import { createRealtimeServer } from './lib/realtime.js';
 
 const app = createApp();
 const server = createServer(app);
 const io = createRealtimeServer(server, pool);
 app.set('io', io);
+const stopPublisher = instagramConfigured() ? startStudioPublisher(pool) : () => {};
 
 server.listen(env.PORT, env.HOST, () => {
   console.log(`Nexochat API listening on http://${env.HOST}:${env.PORT}`);
   console.log(`FCM push notifications: ${firebasePushConfigured() ? 'configured' : 'disabled (service account missing)'}`);
   console.log(`Web push notifications: ${webPushConfigured() ? 'configured' : 'disabled (VAPID keys missing)'}`);
   console.log(`LiveKit calling: ${liveKitConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
+  console.log(`Automatic Instagram posting: ${instagramConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
 });
 
 async function shutdown(signal) {
   console.log(`${signal} received, shutting down`);
+  stopPublisher();
   io.close();
   server.close(async () => {
     await closeDatabase();

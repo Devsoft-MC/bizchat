@@ -24,6 +24,13 @@ const envSchema = z.object({
   STUDIO_OPENAI_API_KEY: optionalString,
   STUDIO_OPENAI_MODEL: optionalString,
   STUDIO_SARVAM_API_KEY: optionalString,
+  STUDIO_META_APP_ID: optionalString,
+  STUDIO_META_APP_SECRET: optionalString,
+  STUDIO_INSTAGRAM_CONFIG_ID: optionalString,
+  STUDIO_INSTAGRAM_REDIRECT_URL: z.string().url().default('https://chatto.nexovantsolutions.com/instagram-connect'),
+  STUDIO_PUBLIC_API_URL: z.string().url().default('https://chatto.api.nexovantsolutions.com/bizchat/api'),
+  STUDIO_SOCIAL_TOKEN_KEY: z.preprocess((value) => value === '' ? undefined : value,
+    z.string().regex(/^[0-9a-f]{64}$/i, 'must be 64 hexadecimal characters').optional()),
   SOCKET_IO_PATH: z.string().min(1).default('/socket.io')
 });
 

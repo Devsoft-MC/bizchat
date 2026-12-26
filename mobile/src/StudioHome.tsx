@@ -13,7 +13,7 @@ export type ContentSection = 'create' | 'review' | 'plan' | 'publish';
 
 const statusLabels = {
   draft: ['Draft saved', 'neutral'], in_review: ['Waiting for approval', 'violet'], changes_requested: ['Changes requested', 'amber'],
-  approved: ['Approved', 'teal'], published_manually: ['Published', 'blue'],
+  approved: ['Approved', 'teal'], published_manually: ['Published', 'blue'], published: ['Published', 'blue'],
 } as const satisfies Record<StudioPostDestination['status'], readonly [string, Tone]>;
 
 export function conversationName(item: ConversationSummary) {
@@ -181,9 +181,10 @@ export default function StudioHome({ token, user, companyName, roleLabel, canRea
           <PanelHeader title="Recent content activity" />
           {activity.map((item) => {
             const [label, tone] = statusLabels[item.status];
-            const section: ContentSection = item.status === 'in_review' && canReview ? 'review' : item.status === 'approved' || item.status === 'published_manually' ? 'publish' : 'create';
-            const view = item.status === 'published_manually' ? 'Publication history' : item.status === 'approved' && 'scheduled_at' in item && item.scheduled_at ? 'Scheduled' : undefined;
-            return <Row key={item.id} icon={item.status === 'published_manually' ? History : FileText} tone={tone} title={title(item)}
+            const published = item.status === 'published' || item.status === 'published_manually';
+            const section: ContentSection = item.status === 'in_review' && canReview ? 'review' : item.status === 'approved' || published ? 'publish' : 'create';
+            const view = published ? 'Publication history' : item.status === 'approved' && 'scheduled_at' in item && item.scheduled_at ? 'Scheduled' : undefined;
+            return <Row key={item.id} icon={published ? History : FileText} tone={tone} title={title(item)}
               detail={`${label} · ${timeAgo(item.updated)} · ${item.where}`} onPress={() => onOpen(section, view)} />;
           })}
           {!activity.length ? <Text style={[styles.copy, { color: theme.muted }]}>{canCreate ? 'Nothing yet. Create your first post to get started.' : 'Nothing yet.'}</Text> : null}

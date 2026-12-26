@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
+import { instagramConfigured } from '../lib/instagram.js';
 import { validate } from '../middleware/validate.js';
 
 const accountInput = z.object({
@@ -21,6 +22,8 @@ export function addStudioSocialAccountRoutes(router, db, requireAdmin) {
     }
     const result = await db.query(
       `SELECT a.id, a.platform, a.display_name, a.handle,
+              (SELECT CASE WHEN s.provider_config_id IS NULL OR s.expires_at <= now() THEN 'expired' ELSE s.status END
+               FROM studio_social_connections s WHERE s.company_id = a.company_id AND s.account_id = a.id) AS connection_status,
               COALESCE(jsonb_agg(jsonb_build_object('userId', r.user_id, 'role', r.role)
                 ORDER BY r.user_id, r.role) FILTER (WHERE r.user_id IS NOT NULL), '[]'::jsonb) AS grants
        FROM studio_social_accounts a
@@ -32,7 +35,7 @@ export function addStudioSocialAccountRoutes(router, db, requireAdmin) {
        ORDER BY a.platform, lower(a.display_name), a.id`,
       [id, request.auth.sub, role === 'company_admin']
     );
-    response.json({ accounts: result.rows });
+    response.json({ accounts: result.rows, instagramAvailable: instagramConfigured() });
   }));
 
   router.post('/social-accounts', requireAdmin, validate(accountInput), asyncHandler(async (request, response) => {
