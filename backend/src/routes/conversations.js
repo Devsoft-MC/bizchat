@@ -141,9 +141,9 @@ async function notifyConversationRecipients(db, { companyId, conversationId, sen
     const sender = result.rows[0];
     if (!sender) return;
 
-    const senderName = [sender.sender_first_name, sender.sender_last_name].filter(Boolean).join(' ') || 'Chatto';
+    const senderName = [sender.sender_first_name, sender.sender_last_name].filter(Boolean).join(' ') || 'Nexochat';
     const body = message.message_type === 'audio' ? `${senderName} sent a voice message` : message.message_type === 'text' ? `New message from ${senderName}` : `${senderName} sent an attachment`;
-    const deliveries = await Promise.all(result.rows.map((row) => sendPushNotifications(row.push_tokens || [], { title: sender.company_name || 'Chatto', body }, {
+    const deliveries = await Promise.all(result.rows.map((row) => sendPushNotifications(row.push_tokens || [], { title: sender.company_name || 'Nexochat', body }, {
       type: 'direct_message',
       companyId,
       companyName: sender.company_name || '',

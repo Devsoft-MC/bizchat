@@ -18,11 +18,11 @@ await Promise.all([
 
 const pwaMetadata = `
     <meta name="description" content="Company messaging, meetings, and calls in one workspace." />
-    <meta name="theme-color" content="#0D1B2A" />
-    <meta name="application-name" content="Chatto" />
+    <meta name="theme-color" content="#FDF6E8" />
+    <meta name="application-name" content="Nexochat" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="Chatto" />
+    <meta name="apple-mobile-web-app-title" content="Nexochat" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="format-detection" content="telephone=no" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -30,6 +30,6 @@ const pwaMetadata = `
 
 let html = await readFile(indexPath, 'utf8');
 if (!html.includes('rel="manifest"')) {
-  html = html.replace('    <title>Chatto</title>', `    <title>Chatto</title>${pwaMetadata}`);
+  html = html.replace('    <title>Nexochat</title>', `    <title>Nexochat</title>${pwaMetadata}`);
 }
 await writeFile(indexPath, html);

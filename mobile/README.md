@@ -1,6 +1,6 @@
-# DevChat Mobile
+# Nexochat Mobile
 
-Expo React Native app for DevChat companies. Legacy package, Firebase, URL, and deployment identifiers retain the `bizchat` name for upgrade compatibility.
+Expo React Native app for Nexochat companies. Legacy package, Firebase, URL, and deployment identifiers retain the `bizchat` name for upgrade compatibility.
 The authenticated company supplies the in-app company name and initials, so the same build supports multiple companies.
 
 Sign-in uses an international mobile number plus password, without asking for a company first. If the credentials match one active company, the app enters it directly; if they match multiple companies, the user chooses a company for that session after authentication. The last successfully opened company supplies the next sign-in screen's name and initials without restricting the account to that company. Backend username compatibility remains available for legacy accounts, while the current mobile UI is streamlined for mobile-number accounts. User administration stores each employee's work-location country code and timezone; the company timezone is the default.
@@ -17,7 +17,7 @@ Direct Chat supports voice messages on Android, iOS, and secure web origins. Tap
 
 On web, users can attach images, PDF, text, Word, and Excel files with the paperclip button or paste a clipboard image/file directly into an open chat. Attachments are limited to 10 MB and remain recipient-only. Native iOS/Android document selection is a following milestone.
 
-The web app includes a notification bell with unread counts and a recent-conversation inbox. Settings > Background notifications registers an authenticated Web Push subscription for message, meeting, and incoming-call alerts while Chatto is closed. On iPhone, the user must first add Chatto to the Home Screen in Safari and then enable notifications from the installed app. Notification taps preserve company, conversation, call, and meeting deep-link context. A polling-based foreground alert remains as a fallback for browsers without an active push subscription.
+The web app includes a notification bell with unread counts and a recent-conversation inbox. Settings > Background notifications registers an authenticated Web Push subscription for message, meeting, and incoming-call alerts while Nexochat is closed. On iPhone, the user must first add Nexochat to the Home Screen in Safari and then enable notifications from the installed app. Notification taps preserve company, conversation, call, and meeting deep-link context. A polling-based foreground alert remains as a fallback for browsers without an active push subscription.
 
 The primary workspace navigation now contains Chats, Calendar, Calls, and Settings. New Chat, Create Group, and Notifications remain available from the Chats header so the navigation change does not remove existing communication flows.
 
@@ -27,7 +27,7 @@ Native Android and iOS builds register an FCM device token after login and send 
 
 Users can tap their DP in the People header to choose and upload their own profile photo. Photos are limited to JPG, PNG, or WebP up to 3 MB and remain behind authenticated company-scoped API routes.
 
-Direct Chat also includes one-to-one audio and video calling through LiveKit. Set `EXPO_PUBLIC_REALTIME_URL` when Socket.IO is hosted on a different origin and `EXPO_PUBLIC_SOCKET_IO_PATH` when the backend uses a custom proxy path. Native calling requires a development build (`npm run ios` or `npm run android`); it does not run in Expo Go because LiveKit/WebRTC contains native modules. Background native call UI is deferred, so the full incoming-call screen currently appears while DevChat is active, with FCM supplying the background alert.
+Direct Chat also includes one-to-one audio and video calling through LiveKit. Set `EXPO_PUBLIC_REALTIME_URL` when Socket.IO is hosted on a different origin and `EXPO_PUBLIC_SOCKET_IO_PATH` when the backend uses a custom proxy path. Native calling requires a development build (`npm run ios` or `npm run android`); it does not run in Expo Go because LiveKit/WebRTC contains native modules. Background native call UI is deferred, so the full incoming-call screen currently appears while Nexochat is active, with FCM supplying the background alert.
 
 ## Run
 

@@ -1,6 +1,6 @@
-# Chatto
+# Nexochat
 
-Chatto is a device-first business communication platform for private collaboration within a company domain, with later support for explicitly approved external collaborators.
+Nexochat is a device-first business communication platform for private collaboration within a company domain, with later support for explicitly approved external collaborators.
 
 > Compatibility note: existing technical identifiers such as `bizchatdb`, `bizchat-api`, `/bizchat/api`, `com.devsoftmc.bizchat`, Firebase project IDs, repository paths, and deployment URLs remain unchanged during the rename so current installations and production integrations continue working.
 
@@ -22,7 +22,7 @@ Chatto is a device-first business communication platform for private collaborati
 - Message, attachment, voice-note, and call content belongs on participant devices, not in permanent cloud storage
 - The server permanently stores only company identity, user accounts, company membership, group membership, device routing data, public encryption keys, and essential security metadata
 - Undelivered messages and files may be held temporarily only as end-to-end-encrypted ciphertext and must expire automatically
-- Decrypted content and private encryption keys must never be available to the backend, Company Admins, Super Admins, infrastructure providers, or DevChat operators
+- Decrypted content and private encryption keys must never be available to the backend, Company Admins, Super Admins, infrastructure providers, or Nexochat operators
 - Calls must use client-side LiveKit end-to-end encryption, with no recording or server-known media key
 - Company boundaries are enforced with immutable `company_id` values and unique company slugs/domains; the company name is display metadata, not a security boundary
 - Push notifications must not contain message text or attachment details
@@ -134,7 +134,8 @@ Facility and smart office controls should be added only after the core communica
 - PostgreSQL remains private; remote administration uses a DBeaver SSH tunnel
 
 ## Current Progress
-- Product branding is renamed to Chatto across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
+- Social Media Studio supports organization enablement, draft review, per-account approvals, manual posting schedules, an agenda, and publication history. The Studio release has been validated locally and is pending deployment.
+- Product branding is Nexochat across the web/mobile UI, native app labels, permission prompts, notifications, backend-facing text, and documentation; legacy technical identifiers remain for upgrade compatibility
 - Device-first privacy architecture is approved and documented in [docs/device-first-privacy.md](docs/device-first-privacy.md)
 - Production migration `004_device_first_delivery.sql` is applied, adding empty company-scoped tables for public device key bundles, one-time public prekeys, and temporary opaque encrypted delivery envelopes
 - Authenticated device-key registration is implemented locally with active-device ownership checks and company scoping; current plaintext messaging remains active until encrypted clients and verified local storage are ready
@@ -159,7 +160,7 @@ Facility and smart office controls should be added only after the core communica
 - Mobile login asks only for username or mobile number plus password; one matching company opens directly, while multiple password-matched companies produce a post-authentication company chooser for that session; email login is not enabled
 - Mobile TypeScript check passes and Expo Doctor passes all 21 checks
 - Mobile login and create-user screens passed the phone-sized visual smoke check
-- Backend test suite passes all 6 tests
+- Backend coverage includes Studio translation and PostgreSQL workflow tests for uploads, account roles, scheduling, and manual publication.
 - Secure second-company creation is implemented for authenticated Super Admins
 - Super Admins can open a company and create its first Company Admin from the app; Company Admins can then create users with either a username or a mobile login selected by international country calling code
 - Mobile branding now follows the authenticated company instead of being fixed to Sri Vallavan Finance
@@ -289,7 +290,7 @@ Implementation order when work resumes: build the Settings section menu, complet
 
 Completed and deployed on 7 July 2026:
 
-- The user-facing app name is now Chatto across the mobile/web UI, native Android app label, permission prompts, browser notifications, and notification-channel text while legacy package, database, API, and deployment identifiers remain unchanged for compatibility
+- The user-facing app name is now Nexochat across the mobile/web UI, native Android app label, permission prompts, browser notifications, and notification-channel text while legacy package, database, API, and deployment identifiers remain unchanged for compatibility
 - Group video calls now avoid a horizontal-only participant strip: one or two remote video participants stack vertically, while larger calls use the existing grid layout on Android and web
 - The host/caller ringing state now uses the same full-screen visual treatment as the receiver ringing screen, with a single Cancel action while waiting for participants to answer
 - Vercel production deployment `dpl_FTJcYJzRLRrSL2AT3e9362b94Jfv` is live at `https://bizchat-wine.vercel.app`; the web root serves title `Chatto`, and `/api/health` through the Vercel alias returned `status: ok`

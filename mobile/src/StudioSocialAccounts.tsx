@@ -1,0 +1,179 @@
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import {
+  createStudioSocialAccount, getStudioSocialAccounts, setStudioSocialAccountRole, studioPlatformLabels,
+  type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioSocialAccount,
+} from './api';
+import { useTheme } from './theme';
+
+const roles = { editor: 'Editor', approver: 'Approver', publisher: 'Publisher' } as const;
+const roleKeys = Object.keys(roles) as StudioAccountRole[];
+const platformKeys = Object.keys(studioPlatformLabels) as StudioPlatform[];
+
+export default function StudioSocialAccounts({ token, canManage, members }: {
+  token: string; canManage: boolean; members: StudioMember[];
+}) {
+  const { theme } = useTheme();
+  const [accounts, setAccounts] = useState<StudioSocialAccount[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [platform, setPlatform] = useState<StudioPlatform>('instagram');
+  const [displayName, setDisplayName] = useState('');
+  const [handle, setHandle] = useState('');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError('');
+    getStudioSocialAccounts(token)
+      .then(({ accounts: items }) => { if (active) setAccounts(items); })
+      .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load social accounts.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [token, retry]);
+
+  async function addAccount() {
+    setSaving(true);
+    setError('');
+    try {
+      const { account } = await createStudioSocialAccount(token, { platform, displayName, handle });
+      setAccounts((items) => [...items, account]);
+      setSelectedId(account.id);
+      setSearch('');
+      setDisplayName('');
+      setHandle('');
+      setAdding(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to add the social account.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function updateRole(account: StudioSocialAccount, memberId: string, role: StudioAccountRole, granted: boolean) {
+    setSaving(true);
+    setError('');
+    try {
+      await setStudioSocialAccountRole(token, account.id, memberId, role, granted);
+      setAccounts((items) => items.map((item) => {
+        if (item.id !== account.id) return item;
+        const grants = item.grants.filter((grant) => grant.userId !== memberId || grant.role !== role);
+        if (granted) grants.push({ userId: memberId, role });
+        return { ...item, grants };
+      }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to update account permissions.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const card = [styles.card, { backgroundColor: theme.surface, borderColor: theme.border }];
+  const input = [styles.input, { backgroundColor: theme.page, borderColor: theme.border, color: theme.text }];
+  const selected = accounts.find((account) => account.id === selectedId);
+  const visibleMembers = members.filter((member) => [member.first_name, member.last_name, member.username, member.mobile_number]
+    .filter(Boolean).join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  return (
+    <View style={styles.section}>
+      <View style={styles.row}>
+        <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Social accounts</Text>
+        {canManage ? (
+          <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => setAdding(!adding)} style={styles.action}>
+            <Text style={{ color: theme.accent }}>{adding ? 'Cancel' : 'Add account'}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {loading ? <ActivityIndicator color={theme.accent} /> : null}
+      {error ? (
+        <View style={card}>
+          <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text>
+          <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => setRetry((value) => value + 1)} style={styles.action}>
+            <Text style={{ color: theme.accent }}>Reload accounts</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {adding ? (
+        <View style={card}>
+          <Text style={[styles.label, { color: theme.text }]}>Platform</Text>
+          <View style={styles.platforms}>{platformKeys.map((key) => (
+            <Pressable key={key} accessibilityRole="radio" accessibilityState={{ checked: platform === key, disabled: saving }}
+              disabled={saving} onPress={() => setPlatform(key)}
+              style={[styles.option, { borderColor: theme.border, backgroundColor: platform === key ? theme.surfaceAlt : theme.surface }]}>
+              <Text style={{ color: platform === key ? theme.accent : theme.text }}>{studioPlatformLabels[key]}</Text>
+            </Pressable>
+          ))}</View>
+          <Text style={[styles.label, { color: theme.text }]}>Account name</Text>
+          <TextInput accessibilityLabel="Account name" value={displayName} onChangeText={setDisplayName} editable={!saving} maxLength={100} style={input} />
+          <Text style={[styles.label, { color: theme.text }]}>Handle or page ID</Text>
+          <TextInput accessibilityLabel="Handle or page ID" value={handle} onChangeText={setHandle} editable={!saving} maxLength={101}
+            autoCapitalize="none" autoCorrect={false} placeholder="@yourhandle" placeholderTextColor={theme.muted} style={input} />
+          <Pressable accessibilityRole="button" accessibilityState={{ disabled: saving || !displayName.trim() || !handle.trim() }}
+            disabled={saving || !displayName.trim() || !handle.trim()} onPress={() => void addAccount()}
+            style={[styles.save, { backgroundColor: theme.accent, opacity: saving || !displayName.trim() || !handle.trim() ? 0.55 : 1 }]}>
+            <Text style={{ color: theme.onAccent }}>{saving ? 'Saving…' : 'Save account'}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {!loading && !error && !accounts.length ? <Text style={{ color: theme.muted }}>{canManage ? 'Add a social account to assign staff access.' : 'You have no assigned social accounts.'}</Text> : null}
+      {accounts.map((account) => (
+        <View key={account.id} style={card}>
+          <Text style={[styles.label, { color: theme.text }]}>{account.display_name}</Text>
+          <Text style={{ color: theme.muted }}>{studioPlatformLabels[account.platform]} · @{account.handle} · Not connected</Text>
+          {canManage ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Manage staff access for ${account.display_name}`}
+              accessibilityState={{ expanded: selectedId === account.id }} onPress={() => {
+                setSelectedId(selectedId === account.id ? null : account.id);
+                setSearch('');
+              }} style={styles.action}>
+              <Text style={{ color: theme.accent }}>{selectedId === account.id ? 'Hide staff access' : 'Manage staff access'}</Text>
+            </Pressable>
+          ) : <Text style={{ color: theme.text }}>{account.grants.map(({ role }) => roles[role]).join(' · ')}</Text>}
+        </View>
+      ))}
+      {canManage && selected ? (
+        <View style={card}>
+          <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Staff access · {selected.display_name}</Text>
+          <TextInput accessibilityLabel="Find staff member" placeholder="Search for a team member" placeholderTextColor={theme.muted}
+            value={search} onChangeText={setSearch} style={input} />
+          {!visibleMembers.length ? <Text style={{ color: theme.muted }}>No matching team members.</Text> : null}
+          {visibleMembers.map((member) => {
+            const name = [member.first_name, member.last_name].filter(Boolean).join(' ');
+            return (
+              <View key={member.id} style={[styles.member, { borderColor: theme.border }]}>
+                <Text style={[styles.label, { color: theme.text }]}>{name}</Text>
+                <Text style={{ color: theme.muted }}>{member.username || member.mobile_number}</Text>
+                {roleKeys.map((role) => (
+                  <View key={role} style={styles.row}>
+                    <Text style={{ color: theme.text }}>{roles[role]}</Text>
+                    <Switch accessibilityLabel={`${roles[role]} for ${name} on ${selected.display_name}`} disabled={saving}
+                      value={selected.grants.some((grant) => grant.userId === member.id && grant.role === role)}
+                      onValueChange={(granted) => void updateRole(selected, member.id, role, granted)} />
+                  </View>
+                ))}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  section: { gap: 12 },
+  card: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 },
+  heading: { fontSize: 18, fontWeight: '700', flexShrink: 1 },
+  label: { fontSize: 14, fontWeight: '700' },
+  row: { flexDirection: 'row', gap: 12, alignItems: 'center', justifyContent: 'space-between' },
+  platforms: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  option: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, minHeight: 44, justifyContent: 'center' },
+  action: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
+  input: { borderWidth: 1, borderRadius: 8, minHeight: 44, paddingHorizontal: 12 },
+  save: { minHeight: 44, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
+  member: { borderTopWidth: 1, paddingTop: 10, gap: 4 },
+});

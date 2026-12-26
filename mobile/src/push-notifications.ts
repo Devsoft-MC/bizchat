@@ -42,7 +42,7 @@ async function promptForFullScreenCallPermission() {
     fullScreenPermissionPromptShown = true;
     Alert.alert(
       'Allow full-screen calls',
-      'Android is currently holding incoming Chatto calls behind the lock screen. Allow full-screen notifications so calls can wake the phone and display Answer and Decline.',
+      'Android is currently holding incoming Nexochat calls behind the lock screen. Allow full-screen notifications so calls can wake the phone and display Answer and Decline.',
       [
         { text: 'Not now', style: 'cancel' },
         {
@@ -69,7 +69,7 @@ export async function registerNativePushToken(authToken: string) {
       }),
       Notifications.setNotificationChannelAsync('incoming_calls', {
         name: 'Incoming calls',
-        description: 'Rings for incoming Chatto audio and video calls',
+        description: 'Rings for incoming Nexochat audio and video calls',
         importance: Notifications.AndroidImportance.MAX,
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
         vibrationPattern: [0, 700, 350, 700, 350, 700],

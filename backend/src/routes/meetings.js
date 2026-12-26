@@ -92,7 +92,7 @@ async function notifyMeetingParticipants(db, request, meeting, participantIds, u
     const body = updated ? `${organizerName} updated ${meeting.title}` : `${organizerName} invited you to ${meeting.title}`;
     const deliveries = await Promise.all(result.rows.map((recipient) => sendPushNotifications(
       recipient.push_tokens || [],
-      { title: recipient.company_name || 'Chatto', body },
+      { title: recipient.company_name || 'Nexochat', body },
       {
         type: updated ? 'meeting_updated' : 'meeting_invitation',
         companyId: meeting.company_id,

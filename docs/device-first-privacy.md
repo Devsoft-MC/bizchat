@@ -1,8 +1,8 @@
-# DevChat Device-First Privacy Architecture
+# Nexochat Device-First Privacy Architecture
 
 ## Decision
 
-DevChat is a company-scoped, device-first communication system. Message, attachment,
+Nexochat is a company-scoped, device-first communication system. Message, attachment,
 voice-note, and call content is permanently retained only on participant devices.
 The backend is an identity directory, authorization boundary, encrypted delivery relay,
 and realtime call-signalling service. It must not have the keys needed to decrypt user
@@ -83,4 +83,4 @@ deletion requires a verified migration report and an explicit backup/rollback wi
 The initial privacy release has no cloud message backup. Losing every registered device means
 losing conversation history. A later device-to-device transfer may copy encrypted local history
 after both devices verify each other. Any future cloud backup must be optional, end-to-end
-encrypted, and protected by a key unavailable to DevChat infrastructure.
+encrypted, and protected by a key unavailable to Nexochat infrastructure.

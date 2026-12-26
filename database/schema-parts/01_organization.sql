@@ -33,6 +33,9 @@ CREATE TABLE users (
   email TEXT,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('super_admin', 'company_admin', 'user')),
+  studio_roles TEXT[] NOT NULL DEFAULT '{}'
+    CHECK (studio_roles <@ ARRAY['editor', 'approver']::TEXT[]
+      AND array_position(studio_roles, NULL) IS NULL),
   profile_photo_url TEXT,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'suspended')),
   last_login_at TIMESTAMPTZ,

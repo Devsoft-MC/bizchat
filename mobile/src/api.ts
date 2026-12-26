@@ -226,6 +226,218 @@ export async function getCurrentCompany(token: string) {
   return result.company;
 }
 
+export type StudioRole = 'editor' | 'approver';
+export type StudioAccountRole = StudioRole | 'publisher';
+export const studioPlatformLabels = {
+  instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', linkedin: 'LinkedIn', tiktok: 'TikTok', x: 'X',
+} as const;
+export type StudioPlatform = keyof typeof studioPlatformLabels;
+export type StudioSocialAccount = {
+  id: string;
+  platform: StudioPlatform;
+  display_name: string;
+  handle: string;
+  grants: Array<{ userId: string; role: StudioAccountRole }>;
+};
+
+export function getStudioSocialAccounts(token: string) {
+  return apiRequest<{ accounts: StudioSocialAccount[] }>('/studio/social-accounts', {}, token);
+}
+
+export function createStudioSocialAccount(token: string, input: { platform: StudioPlatform; displayName: string; handle: string }) {
+  return apiRequest<{ account: StudioSocialAccount }>('/studio/social-accounts', {
+    method: 'POST', body: JSON.stringify(input),
+  }, token);
+}
+
+export function setStudioSocialAccountRole(token: string, accountId: string, userId: string, role: StudioAccountRole, granted: boolean) {
+  return apiRequest<{ accountId: string; userId: string; role: StudioAccountRole; granted: boolean }>(
+    `/studio/social-accounts/${accountId}/members/${userId}`, {
+      method: 'PUT', body: JSON.stringify({ role, granted }),
+    }, token,
+  );
+}
+export type StudioTranslationProvider = 'openai' | 'mayura';
+export type StudioTranslationResult =
+  | { provider: StudioTranslationProvider; status: 'ok'; model: string; translation: string }
+  | { provider: StudioTranslationProvider; status: 'unconfigured' | 'unavailable' | 'unsupported' };
+export type StudioCompany = { id: string; name: string; slug?: string; enabled: boolean };
+export type StudioMember = {
+  id: string;
+  first_name: string;
+  last_name: string | null;
+  username: string | null;
+  mobile_number: string | null;
+  roles: StudioRole[];
+};
+
+export function getStudioAccess(token: string) {
+  return apiRequest<{
+    company: StudioCompany & { timezone: string };
+    userId: string;
+    roles: StudioRole[];
+    canManageCompanies: boolean;
+    canManageMembers: boolean;
+    translationLanguages: Record<string, string>;
+    translationProviders: Record<StudioTranslationProvider, boolean> | null;
+  }>('/studio', {}, token);
+}
+
+export type StudioPost = {
+  id: string;
+  created_by: string | null;
+  caption: string;
+  media_name: string;
+  media_type: 'image/jpeg' | 'image/png' | 'video/mp4';
+  status: 'draft' | 'in_review' | 'changes_requested' | 'approved';
+  review_note: string | null;
+  cursor_time: string;
+  destination_mode?: boolean;
+};
+
+export type StudioPostDestination = {
+  id: string;
+  post_id: string;
+  account_id: string;
+  platform: StudioPlatform;
+  display_name: string;
+  handle: string;
+  caption: string;
+  media_name: string;
+  media_type: StudioPost['media_type'];
+  status: StudioPost['status'] | 'published_manually';
+  version: number;
+  review_note: string | null;
+  live_url: string | null;
+  scheduled_at: string | null;
+  published_at: string | null;
+};
+
+export type StudioDestinationAction =
+  | { action: 'edit'; caption: string }
+  | { action: 'submit' | 'approve' }
+  | { action: 'request_changes'; note: string }
+  | { action: 'schedule'; scheduledAt: string }
+  | { action: 'cancel_schedule' }
+  | { action: 'publish_manually'; liveUrl: string };
+
+export function getStudioPostDestinations(token: string) {
+  return apiRequest<{ destinations: StudioPostDestination[] }>('/studio/post-destinations', {}, token);
+}
+
+export function addStudioPostDestination(token: string, postId: string, accountId: string, caption: string) {
+  return apiRequest<{ id: string }>('/studio/post-destinations', {
+    method: 'POST', body: JSON.stringify({ postId, accountId, caption }),
+  }, token);
+}
+
+export function updateStudioPostDestination(token: string, destination: StudioPostDestination, action: StudioDestinationAction) {
+  return apiRequest<{ id: string }>(`/studio/post-destinations/${destination.id}`, {
+    method: 'PATCH', body: JSON.stringify({ ...action, version: destination.version }),
+  }, token);
+}
+
+export async function downloadStudioDestinationMedia(token: string, destination: StudioPostDestination) {
+  const response = await fetch(`${API_URL}/studio/post-destinations/${destination.id}/media`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw new ApiError('Unable to download this destination’s media.', response.status);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = destination.media_name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export function getStudioPosts(token: string, before?: StudioPost) {
+  const query = before ? `?before=${encodeURIComponent(before.cursor_time)}&beforeId=${encodeURIComponent(before.id)}` : '';
+  return apiRequest<{ posts: StudioPost[]; hasMore: boolean }>(`/studio/posts${query}`, {}, token);
+}
+
+export async function saveStudioPost(token: string, caption: string, file?: File, id?: string) {
+  const body = new FormData();
+  body.append('caption', caption);
+  if (file) body.append('media', file, file.name);
+  const response = await fetch(`${API_URL}/studio/posts${id ? `/${id}` : ''}`, {
+    method: id ? 'PUT' : 'POST', headers: { Authorization: `Bearer ${token}` }, body,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(data.error?.message || 'Unable to save the Studio post.', response.status, data.error?.code);
+  return data as { post: StudioPost };
+}
+
+export async function loadStudioMedia(token: string, id: string, signal: AbortSignal) {
+  const response = await fetch(`${API_URL}/studio/posts/${id}/media`, {
+    headers: { Authorization: `Bearer ${token}` }, signal,
+  });
+  if (!response.ok) throw new ApiError('Unable to load the Studio media.', response.status);
+  return response.blob();
+}
+
+export function submitStudioPost(token: string, id: string) {
+  return apiRequest<{ post: StudioPost }>(`/studio/posts/${id}/submit`, { method: 'POST' }, token);
+}
+
+export function reviewStudioPost(token: string, post: StudioPost, decision: 'approved' | 'changes_requested', note?: string) {
+  return apiRequest<{ post: StudioPost }>(`/studio/posts/${post.id}/review`, {
+    method: 'POST', body: JSON.stringify({ decision, note, version: post.cursor_time }),
+  }, token);
+}
+
+export function previewStudioTranslation(token: string, caption: string, targetLanguage = 'en') {
+  return apiRequest<{ results: StudioTranslationResult[] }>('/studio/translation-preview', {
+    method: 'POST',
+    body: JSON.stringify({ caption, targetLanguage }),
+  }, token);
+}
+
+export async function transcribeStudioClip(token: string, source: File | string) {
+  if (typeof source === 'string') {
+    return apiRequest<{ text: string }>(`/studio/posts/${source}/transcribe`, { method: 'POST' }, token);
+  }
+  const body = new FormData();
+  body.append('clip', source, source.name);
+  const response = await fetch(`${API_URL}/studio/audio/transcribe`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` }, body,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(data.error?.message || 'Unable to transcribe the clip.', response.status);
+  return data as { text: string };
+}
+
+export async function requestStudioVoice(token: string, text: string, targetLanguage: string) {
+  const response = await fetch(`${API_URL}/studio/audio/voice`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, targetLanguage }),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(data.error?.message || 'Unable to generate the voice track.', response.status);
+  }
+  return response.blob();
+}
+
+export function getStudioCompanies(token: string) {
+  return apiRequest<{ companies: StudioCompany[] }>('/studio/companies', {}, token);
+}
+
+export function setStudioEnabled(token: string, companyId: string, enabled: boolean) {
+  return apiRequest<{ company: StudioCompany }>(`/studio/companies/${companyId}`, {
+    method: 'PATCH', body: JSON.stringify({ enabled }),
+  }, token);
+}
+
+export function getStudioMembers(token: string) {
+  return apiRequest<{ members: StudioMember[] }>('/studio/members', {}, token);
+}
+
+export function setStudioRole(token: string, userId: string, role: StudioRole, granted: boolean) {
+  return apiRequest<{ member: StudioMember }>(`/studio/members/${userId}`, {
+    method: 'PUT', body: JSON.stringify({ role, granted }),
+  }, token);
+}
+
 export async function createCompany(token: string, input: NewCompanyInput) {
   const admin = input.admin;
   return apiRequest<{ company: Company; admin: User; departments: Department[] }>('/companies', {
@@ -327,7 +539,7 @@ export async function uploadConversationAttachment(token: string, conversationId
       body: form,
     });
   } catch {
-    throw new ApiError('Cannot reach the Chatto server. Check your connection.', 0, 'network_error');
+    throw new ApiError('Cannot reach the Nexochat server. Check your connection.', 0, 'network_error');
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(data?.error?.message || 'The file could not be uploaded.', response.status, data?.error?.code);
@@ -345,7 +557,7 @@ async function submitProfilePhoto(token: string, file: Blob, fileName: string) {
       body: form,
     });
   } catch {
-    throw new ApiError('Cannot reach the Chatto server. Check your connection.', 0, 'network_error');
+    throw new ApiError('Cannot reach the Nexochat server. Check your connection.', 0, 'network_error');
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new ApiError(data?.error?.message || 'The profile photo could not be uploaded.', response.status, data?.error?.code);

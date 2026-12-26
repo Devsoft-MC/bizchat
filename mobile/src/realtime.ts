@@ -22,10 +22,10 @@ function defaultRealtimeUrl() {
     return new URL(apiUrl).origin;
   }
   if (Platform.OS !== 'web') {
-    return 'https://api.sahiproducts.com';
+    return 'https://chatto.api.nexovantsolutions.com';
   }
   if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin;
-  return 'https://api.sahiproducts.com';
+  return 'https://chatto.api.nexovantsolutions.com';
 }
 
 export function connectRealtime(token: string): CallSocket {

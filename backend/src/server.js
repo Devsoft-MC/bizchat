@@ -12,7 +12,7 @@ const io = createRealtimeServer(server, pool);
 app.set('io', io);
 
 server.listen(env.PORT, env.HOST, () => {
-  console.log(`DevChat API listening on http://${env.HOST}:${env.PORT}`);
+  console.log(`Nexochat API listening on http://${env.HOST}:${env.PORT}`);
   console.log(`FCM push notifications: ${firebasePushConfigured() ? 'configured' : 'disabled (service account missing)'}`);
   console.log(`Web push notifications: ${webPushConfigured() ? 'configured' : 'disabled (VAPID keys missing)'}`);
   console.log(`LiveKit calling: ${liveKitConfigured() ? 'configured' : 'disabled (credentials missing)'}`);

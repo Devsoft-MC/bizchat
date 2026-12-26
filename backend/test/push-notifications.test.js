@@ -58,7 +58,7 @@ test('message push notification counts are capped for display', () => {
 test('meeting invitations use visible high-priority notifications and deep-link data', () => {
   const message = buildPushMessage(
     ['meeting-token'],
-    { title: 'Chatto', body: 'Manoj invited you to Product review' },
+    { title: 'Nexochat', body: 'Manoj invited you to Product review' },
     { type: 'meeting_invitation', companyId: 'company-123', meetingId: 'meeting-123' }
   );
   assert.equal(message.notification.body, 'Manoj invited you to Product review');
@@ -72,7 +72,7 @@ test('meeting invitations use visible high-priority notifications and deep-link 
 
 test('web message pushes include unread count and conversation deep-link data', () => {
   const payload = buildWebPushPayload(
-    { title: 'Chatto', body: 'New message from Manoj' },
+    { title: 'Nexochat', body: 'New message from Manoj' },
     { type: 'direct_message', companyId: 'company-123', conversationId: 'conversation-123', unreadCount: 4 }
   );
 
@@ -85,7 +85,7 @@ test('web message pushes include unread count and conversation deep-link data', 
 
 test('web incoming calls stay visible and expose call actions', () => {
   const payload = buildWebPushPayload(
-    { title: 'Chatto', body: 'Incoming video call from Manoj' },
+    { title: 'Nexochat', body: 'Incoming video call from Manoj' },
     { type: 'incoming_call', companyId: 'company-123', callId: 'call-123', callType: 'video' }
   );
 

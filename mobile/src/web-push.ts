@@ -63,26 +63,26 @@ export async function getWebPushState(authToken: string): Promise<WebPushState> 
     return { status: 'unsupported', title: 'Not supported', description: 'This browser cannot receive background notifications.' };
   }
   if (isIosDevice() && !isStandaloneWebApp()) {
-    return { status: 'needs_install', title: 'Add Chatto to Home Screen', description: 'In Safari, tap Share, choose Add to Home Screen, then open Chatto from its icon.' };
+    return { status: 'needs_install', title: 'Add Nexochat to Home Screen', description: 'In Safari, tap Share, choose Add to Home Screen, then open Nexochat from its icon.' };
   }
   if (Notification.permission === 'denied') {
-    return { status: 'denied', title: 'Notifications blocked', description: 'Allow notifications in the phone or browser settings, then return to Chatto.' };
+    return { status: 'denied', title: 'Notifications blocked', description: 'Allow notifications in the phone or browser settings, then return to Nexochat.' };
   }
   const config = await getWebPushConfig(authToken);
   if (!config.enabled || !config.publicKey) {
-    return { status: 'unconfigured', title: 'Server setup required', description: 'Web Push keys have not been configured on the Chatto server.' };
+    return { status: 'unconfigured', title: 'Server setup required', description: 'Web Push keys have not been configured on the Nexochat server.' };
   }
   if (Notification.permission !== 'granted') {
-    return { status: 'available', title: 'Background notifications are off', description: 'Enable alerts for messages and incoming calls when Chatto is closed.' };
+    return { status: 'available', title: 'Background notifications are off', description: 'Enable alerts for messages and incoming calls when Nexochat is closed.' };
   }
   const registration = await navigator.serviceWorker.ready;
   const subscription = await registration.pushManager.getSubscription();
   if (!subscription) {
     rememberEnabled(false);
-    return { status: 'available', title: 'Background notifications are off', description: 'Enable alerts for messages and incoming calls when Chatto is closed.' };
+    return { status: 'available', title: 'Background notifications are off', description: 'Enable alerts for messages and incoming calls when Nexochat is closed.' };
   }
   rememberEnabled(true);
-  return { status: 'enabled', title: 'Background notifications are on', description: 'Messages and incoming calls can alert this device while Chatto is closed.' };
+  return { status: 'enabled', title: 'Background notifications are on', description: 'Messages and incoming calls can alert this device while Nexochat is closed.' };
 }
 
 async function subscribe(authToken: string) {
@@ -101,7 +101,7 @@ async function subscribe(authToken: string) {
 
 export async function enableWebPushNotifications(authToken: string) {
   if (!webPushSupported()) throw new Error('This browser cannot receive background notifications.');
-  if (isIosDevice() && !isStandaloneWebApp()) throw new Error('Add Chatto to the iPhone Home Screen first, then open it from the icon.');
+  if (isIosDevice() && !isStandaloneWebApp()) throw new Error('Add Nexochat to the iPhone Home Screen first, then open it from the icon.');
   const permission = Notification.permission === 'granted'
     ? 'granted'
     : await Notification.requestPermission();

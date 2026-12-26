@@ -1,6 +1,6 @@
-# DevChat Documentation
+# Nexochat Documentation
 
-This folder contains the main planning and technical design documents for the DevChat project.
+This folder contains the main planning and technical design documents for the Nexochat project.
 
 - [Device-first privacy architecture](device-first-privacy.md)
 

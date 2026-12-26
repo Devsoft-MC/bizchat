@@ -21,6 +21,9 @@ const envSchema = z.object({
   LIVEKIT_URL: z.preprocess((value) => value === '' ? undefined : value, z.string().url().optional()),
   LIVEKIT_API_KEY: optionalString,
   LIVEKIT_API_SECRET: optionalString,
+  STUDIO_OPENAI_API_KEY: optionalString,
+  STUDIO_OPENAI_MODEL: optionalString,
+  STUDIO_SARVAM_API_KEY: optionalString,
   SOCKET_IO_PATH: z.string().min(1).default('/socket.io')
 });
 

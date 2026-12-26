@@ -1,0 +1,152 @@
+import express from 'express';
+import { z } from 'zod';
+import { asyncHandler } from '../lib/async-handler.js';
+import { AppError, notFound } from '../lib/errors.js';
+import { validate } from '../middleware/validate.js';
+
+const maxMediaBytes = 25 * 1024 * 1024;
+const parseUpload = express.raw({ type: 'multipart/form-data', limit: maxMediaBytes + 64 * 1024, inflate: false });
+const captionInput = z.object({ caption: z.string().trim().max(2200) });
+const postParams = z.object({ postId: z.string().uuid() });
+const cursorInput = z.object({ before: z.string().datetime({ offset: true }).optional(), beforeId: z.string().uuid().optional() })
+  .refine(({ before, beforeId }) => Boolean(before) === Boolean(beforeId), 'Both pagination fields are required');
+const postVersion = z.string().datetime({ offset: true });
+const reviewInput = z.discriminatedUnion('decision', [
+  z.object({ decision: z.literal('approved'), version: postVersion }),
+  z.object({ decision: z.literal('changes_requested'), version: postVersion, note: z.string().trim().min(1).max(1000) })
+]);
+const fields = `id, created_by, caption, media_name, media_type, status, review_note, destination_mode,
+  created_at, updated_at, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time`;
+
+function requireStudioRole(...roles) {
+  return (request, _response, next) => {
+    const actor = request.studio;
+    if (!actor.enabled || !(actor.role === 'company_admin' || roles.some((role) => actor.roles.includes(role)))) {
+      return next(new AppError(403, 'forbidden', 'This action requires Studio access and the appropriate role'));
+    }
+    next();
+  };
+}
+
+function receiveUpload(request, response, next) {
+  parseUpload(request, response, (error) => {
+    if (error?.type === 'entity.too.large') return next(new AppError(413, 'file_too_large', 'Choose a file up to 25 MB'));
+    if (error?.status && error.status < 500) return next(new AppError(400, 'invalid_upload', 'The upload could not be read'));
+    next(error);
+  });
+}
+
+function mediaType(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
+  if (bytes.length >= 12 && bytes.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  return null;
+}
+
+async function readDraftUpload(request, { fileRequired }) {
+  let form;
+  try {
+    form = await new Response(request.body, { headers: { 'Content-Type': request.get('Content-Type') || '' } }).formData();
+  } catch {
+    throw new AppError(400, 'invalid_upload', 'Choose a file to upload with your caption');
+  }
+  const parsed = captionInput.safeParse({ caption: form.get('caption') });
+  if (!parsed.success) throw new AppError(400, 'invalid_caption', 'Caption must be 2,200 characters or fewer');
+  const files = form.getAll('media');
+  if (files.length === 0 && !fileRequired) return { caption: parsed.data.caption };
+  const file = files[0];
+  if (files.length !== 1 || !file || typeof file === 'string' || !file.size) {
+    throw new AppError(400, 'invalid_upload', 'Choose one JPEG photo, PNG photo, or MP4 video');
+  }
+  if (file.size > maxMediaBytes) throw new AppError(413, 'file_too_large', 'Choose a file up to 25 MB');
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const type = mediaType(bytes);
+  if (!type) throw new AppError(400, 'invalid_media', 'Choose a JPEG photo, PNG photo, or MP4 video');
+  const name = file.name.split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 180) || 'Studio media';
+  return { caption: parsed.data.caption, bytes, type, name };
+}
+
+export function addStudioPostRoutes(router, db) {
+  const canRead = requireStudioRole('editor', 'approver');
+  const canEdit = requireStudioRole('editor');
+  const canReview = requireStudioRole('approver');
+  const postId = validate(postParams, 'params');
+
+  router.use('/posts', (_request, response, next) => {
+    response.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  router.get('/posts', canRead, asyncHandler(async (request, response) => {
+    const cursor = cursorInput.safeParse(request.query);
+    if (!cursor.success) throw new AppError(400, 'invalid_cursor', 'Invalid Studio posts page');
+    const { before, beforeId } = cursor.data;
+    const { rows } = await db.query(
+      `SELECT ${fields} FROM studio_posts WHERE company_id = $1
+         AND (NOT destination_mode OR created_by = $4 OR $5::boolean)
+         AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::uuid))
+       ORDER BY updated_at DESC, id DESC LIMIT 21`,
+      [request.studio.id, before ?? null, beforeId ?? null, request.auth.sub, request.studio.role === 'company_admin']
+    );
+    response.json({ posts: rows.slice(0, 20), hasMore: rows.length > 20 });
+  }));
+
+  router.post('/posts', canEdit, receiveUpload, asyncHandler(async (request, response) => {
+    const { caption, bytes, type, name } = await readDraftUpload(request, { fileRequired: true });
+    const { rows: [post] } = await db.query(
+      `INSERT INTO studio_posts (company_id, created_by, caption, media, media_type, media_name)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${fields}`,
+      [request.studio.id, request.auth.sub, caption, bytes, type, name]
+    );
+    response.status(201).json({ post });
+  }));
+
+  router.get('/posts/:postId/media', canRead, postId, asyncHandler(async (request, response) => {
+    const { rows: [post] } = await db.query(
+      `SELECT media, media_type FROM studio_posts WHERE company_id = $1 AND id = $2
+       AND (NOT destination_mode OR created_by = $3 OR $4::boolean)`,
+      [request.studio.id, request.params.postId, request.auth.sub, request.studio.role === 'company_admin']
+    );
+    if (!post) throw notFound('Studio post not found');
+    response.type(post.media_type).send(post.media);
+  }));
+
+  async function transition(request, response, statement, values) {
+    const target = [request.studio.id, request.params.postId];
+    const { rows: [post] } = await db.query(
+      `UPDATE studio_posts SET ${statement} WHERE company_id = $1 AND id = $2 AND NOT destination_mode AND ${values.condition} RETURNING ${fields}`,
+      [...target, ...values.params]
+    );
+    if (post) return response.json({ post });
+    const existing = await db.query(
+      'SELECT id FROM studio_posts WHERE company_id = $1 AND id = $2 AND (NOT destination_mode OR created_by = $3 OR $4::boolean)',
+      [...target, request.auth.sub, request.studio.role === 'company_admin']
+    );
+    if (!existing.rows.length) throw notFound('Studio post not found');
+    throw new AppError(409, 'studio_post_state', 'This post can no longer be changed this way. Reload Studio posts and try again.');
+  }
+
+  const editable = "status IN ('draft', 'changes_requested') AND (created_by = $3 OR $4::boolean)";
+
+  router.put('/posts/:postId', canEdit, postId, receiveUpload, asyncHandler(async (request, response) => {
+    const { caption, bytes, type, name } = await readDraftUpload(request, { fileRequired: false });
+    await transition(request, response,
+      `caption = $5, media = COALESCE($6::bytea, media), media_type = COALESCE($7, media_type),
+       media_name = COALESCE($8, media_name), updated_at = clock_timestamp()`, {
+        condition: editable, params: [request.auth.sub, request.studio.role === 'company_admin', caption, bytes ?? null, type ?? null, name ?? null]
+      });
+  }));
+
+  router.post('/posts/:postId/submit', canEdit, postId, asyncHandler(async (request, response) => {
+    await transition(request, response, "status = 'in_review', reviewed_by = NULL, review_note = NULL, updated_at = clock_timestamp()", {
+      condition: editable, params: [request.auth.sub, request.studio.role === 'company_admin']
+    });
+  }));
+
+  router.post('/posts/:postId/review', canReview, postId, validate(reviewInput), asyncHandler(async (request, response) => {
+    const { decision, note, version } = request.body;
+    await transition(request, response, 'status = $3, reviewed_by = $4, review_note = $5, updated_at = clock_timestamp()', {
+      condition: "status = 'in_review' AND updated_at = $6::timestamptz", params: [decision, request.auth.sub, note ?? null, version]
+    });
+  }));
+}

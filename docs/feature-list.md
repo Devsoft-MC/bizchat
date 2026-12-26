@@ -1,4 +1,4 @@
-# DevChat Feature List
+# Nexochat Feature List
 
 ## 1. MVP Features (Phase 1)
 These are the features that should be included in the first usable version for internal business collaboration.

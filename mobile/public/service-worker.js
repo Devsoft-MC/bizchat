@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chatto-app-shell-v2';
+const CACHE_NAME = 'nexochat-app-shell-v3';
 const APP_SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -67,7 +67,7 @@ self.addEventListener('push', (event) => {
     try {
       payload = event.data?.json() || {};
     } catch {
-      payload = { notification: { title: 'Chatto', body: event.data?.text() || 'New activity' } };
+      payload = { notification: { title: 'Nexochat', body: event.data?.text() || 'New activity' } };
     }
     const notification = payload.notification || payload;
     const data = notification.data || payload.data || {};
@@ -77,7 +77,7 @@ self.addEventListener('push', (event) => {
       visibleClient.postMessage({ type: 'CHATTO_PUSH_RECEIVED', data });
       return;
     }
-    await self.registration.showNotification(notification.title || 'Chatto', {
+    await self.registration.showNotification(notification.title || 'Nexochat', {
       body: notification.body || 'New activity',
       icon: notification.icon || '/pwa-icon-192.png',
       badge: notification.badge || '/pwa-icon-192.png',

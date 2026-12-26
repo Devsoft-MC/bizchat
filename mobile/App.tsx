@@ -46,7 +46,7 @@ import {
   Video,
   X,
 } from 'lucide-react-native';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { cloneElement, isValidElement, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -67,6 +67,8 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import CallRoom from './src/CallRoom';
+import StudioScreen from './src/StudioScreen';
+import { getStudioAccess, getStudioSocialAccounts } from './src/api';
 import { IncomingRingtone, RINGTONE_OPTIONS, RingtonePreview, stopCallToneAudio, type RingtoneId } from './src/CallTone';
 import { ApiError, changeUserPassword, createCompany, createGroupConversation, createMeeting, createUser, deleteConversationMessage, deleteMeeting, deleteUser, downloadConversationAttachment, endCall, forwardConversationMessage, getCall, getCallHistory, getCallSession, getConversationAttachmentAudioSource, getConversationMessages, getConversations, getCurrentCompany, getCurrentUser, getDepartments, getDirectoryUsers, getIncomingCall, getMeetings, getOrCreateDirectConversation, getProfilePhotoUrl, getUsers, loadProfilePhotoBlob, login, markConversationDelivered, markConversationRead, respondToCall, selectLoginCompany, sendConversationMessage, startCall, switchCompany, updateMeeting, updateUser, updateUserRole, uploadConversationAttachment, uploadConversationAttachmentFromUri, uploadProfilePhoto, uploadProfilePhotoFromUri } from './src/api';
 import { dismissConversationNotifications, registerNativePushToken, unregisterNativePushToken } from './src/push-notifications';
@@ -355,7 +357,7 @@ function AppContent() {
 
   return (
     <SafeAreaProvider style={[styles.safeArea, { backgroundColor: theme.page }]}>
-      <StatusBar style="light" />
+      <StatusBar style={theme.id === 'midnight' ? 'dark' : 'light'} />
       {token ? (
         <AdminApp token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={() => setPendingDeepLink(null)} onSessionChanged={handleCompanySwitch} onLogout={handleLogout} />
       ) : (
@@ -366,7 +368,7 @@ function AppContent() {
 }
 
 function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionChanged, onLogout }: { token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onSessionChanged: SessionChangedHandler; onLogout: () => Promise<void> }) {
-  const [screen, setScreen] = useState<'users' | 'people' | 'create' | 'company' | 'edit' | 'password'>('users');
+  const [screen, setScreen] = useState<'users' | 'people' | 'create' | 'company' | 'edit' | 'password' | 'studio'>('users');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [checkingRole, setCheckingRole] = useState(true);
@@ -400,8 +402,12 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionC
 
   if (checkingRole || !currentUser) return <LoadingScreen />;
 
+  if (screen === 'studio') {
+    return <StudioScreen key={token} token={token} onBack={() => setScreen('users')} />;
+  }
+
   if (currentUser.role === 'user') {
-    return <PeopleDirectoryScreen token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onSessionChanged={onSessionChanged} onLogout={onLogout} />;
+    return <PeopleDirectoryScreen token={token} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled} onSessionChanged={onSessionChanged} onOpenStudio={() => setScreen('studio')} onLogout={onLogout} />;
   }
 
   if (screen === 'create') {
@@ -424,6 +430,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionC
       token={token}
       onCreate={() => setScreen('create')}
       onOpenCompany={currentUser.role === 'super_admin' ? () => setScreen('company') : undefined}
+      onOpenStudio={() => setScreen('studio')}
       onPeople={() => setScreen('people')}
       onEdit={(user) => { setSelectedUser(user); setScreen('edit'); }}
       onLogout={onLogout}
@@ -461,7 +468,9 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
 
   async function handleLogin() {
     if (!values.identifier.trim() || values.password.length < 8) {
-      setError('Enter your mobile number and password.');
+      setError(values.loginMethod === 'mobile'
+        ? 'Enter your mobile number and password.'
+        : 'Enter your username and password.');
       return;
     }
     setSubmitting(true);
@@ -499,7 +508,7 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
       <SafeAreaView style={[styles.loginPage, { backgroundColor: theme.header }]}>
         <View style={[styles.loginInner, styles.loginPanel, { backgroundColor: theme.surface }]}>
           <View style={styles.loginHeading}>
-            <Text style={[styles.screenTitle, { color: theme.text }]}>Choose your company</Text>
+            <Text style={[styles.screenTitle, { color: theme.headerText }]}>Choose your company</Text>
             <Text style={[styles.screenSubtitle, { color: theme.muted }]}>Your account is active in more than one company. Choose where you want to continue.</Text>
           </View>
           <View style={styles.companyChoiceList}>
@@ -535,10 +544,24 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
   const loginForm = (
     <View style={[styles.loginPanel, isWideLogin && styles.loginPanelWide, { backgroundColor: theme.surface }]}>
             <View style={styles.loginHeading}>
-              <Text style={[styles.screenTitle, { color: theme.text }]}>Welcome back</Text>
+              <Text style={[styles.screenTitle, { color: theme.headerText }]}>Welcome back</Text>
               <Text style={[styles.screenSubtitle, { color: theme.muted }]}>Sign in to continue to your company workspace.</Text>
             </View>
-            <PhoneIdentityField label="Mobile number" dialCode={values.dialCode} onDialCodeChange={(dialCode) => setValues({ ...values, dialCode })} value={values.identifier} onChangeText={(identifier) => setValues({ ...values, identifier })} />
+            <View style={styles.segmentedControl}>
+              <Segment label="Mobile number" selected={values.loginMethod === 'mobile'} onPress={() => {
+                if (values.loginMethod !== 'mobile') setValues({ ...values, loginMethod: 'mobile', identifier: '' });
+                setError('');
+              }} />
+              <Segment label="Username" selected={values.loginMethod === 'username'} onPress={() => {
+                if (values.loginMethod !== 'username') setValues({ ...values, loginMethod: 'username', identifier: '' });
+                setError('');
+              }} />
+            </View>
+            {values.loginMethod === 'mobile' ? (
+              <PhoneIdentityField label="Mobile number" dialCode={values.dialCode} onDialCodeChange={(dialCode) => setValues({ ...values, dialCode })} value={values.identifier} onChangeText={(identifier) => setValues({ ...values, identifier })} />
+            ) : (
+              <Field label="Username" autoCapitalize="none" autoCorrect={false} maxLength={80} value={values.identifier} onChangeText={(identifier) => setValues({ ...values, identifier })} />
+            )}
             <Field label="Password" value={values.password} onChangeText={(password) => setValues({ ...values, password })} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color={theme.muted} /> : <Eye size={19} color={theme.muted} />} />} />
             {error ? <FeedbackMessage type="error" message={error} /> : null}
             <PrimaryButton label="Sign in" loading={submitting} onPress={handleLogin} />
@@ -549,13 +572,13 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={[styles.loginPage, isWideLogin && styles.loginPageWide, { backgroundColor: theme.header }]} keyboardShouldPersistTaps="handled">
         {isWideLogin ? (
-          <View style={styles.loginSplitShell}>
+          <View style={[styles.loginSplitShell, { backgroundColor: theme.page }]}>
             <View style={[styles.loginStoryPanel, { backgroundColor: theme.header }]}>
               <View style={styles.loginStoryBrand}>
                 <View style={[styles.brandMark, { backgroundColor: theme.accent }]}><Text style={styles.brandMarkText}>{companyInitials(brandName)}</Text></View>
                 <View style={styles.flex}>
                   <Text style={[styles.loginStoryCompany, { color: theme.headerText }]}>{brandName}</Text>
-                  <Text style={[styles.productLabel, { color: theme.headerMuted }]}>Chatto workspace</Text>
+                  <Text style={[styles.productLabel, { color: theme.headerMuted }]}>Nexochat workspace</Text>
                 </View>
               </View>
               <View style={styles.loginStoryCopy}>
@@ -575,7 +598,7 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
               <View style={[styles.brandMark, { backgroundColor: theme.accent }]}><Text style={styles.brandMarkText}>{companyInitials(brandName)}</Text></View>
               <View style={styles.flex}>
                 <Text style={[styles.companyName, { color: theme.headerText }]}>{brandName}</Text>
-                <Text style={[styles.productLabel, { color: theme.headerMuted }]}>Chatto workspace</Text>
+                <Text style={[styles.productLabel, { color: theme.headerMuted }]}>Nexochat workspace</Text>
               </View>
             </View>
             {loginForm}
@@ -586,7 +609,7 @@ function LoginScreen({ company, onAuthenticated }: { company: Company | null; on
   );
 }
 
-function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionChanged, onBack, onManageUsers, onLogout }: { token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onSessionChanged: SessionChangedHandler; onBack?: () => void; onManageUsers?: () => void; onLogout: () => Promise<void> }) {
+function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandled, onSessionChanged, onBack, onManageUsers, onOpenStudio, onLogout }: { token: string; pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onSessionChanged: SessionChangedHandler; onBack?: () => void; onManageUsers?: () => void; onOpenStudio?: () => void; onLogout: () => Promise<void> }) {
   const { theme } = useTheme();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -1072,7 +1095,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
       const organizerName = [meeting.organizer_first_name, meeting.organizer_last_name].filter(Boolean).join(' ') || 'A colleague';
       setMeetingNotice(`${organizerName} invited you to ${meeting.title}.`);
       if (Platform.OS === 'web' && !webPushSubscriptionKnown() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        new Notification(company?.name || 'Chatto', { body: `${organizerName} invited you to ${meeting.title}`, tag: `meeting-${meeting.id}` });
+        new Notification(company?.name || 'Nexochat', { body: `${organizerName} invited you to ${meeting.title}`, tag: `meeting-${meeting.id}` });
       }
     });
     socket.on('meeting:updated', (meeting) => {
@@ -1081,7 +1104,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
       const organizerName = [meeting.organizer_first_name, meeting.organizer_last_name].filter(Boolean).join(' ') || 'A colleague';
       setMeetingNotice(`${organizerName} updated ${meeting.title}.`);
       if (Platform.OS === 'web' && !webPushSubscriptionKnown() && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        new Notification(company?.name || 'Chatto', { body: `${organizerName} updated ${meeting.title}`, tag: `meeting-${meeting.id}` });
+        new Notification(company?.name || 'Nexochat', { body: `${organizerName} updated ${meeting.title}`, tag: `meeting-${meeting.id}` });
       }
     });
     socket.on('presence:update', ({ userId, isOnline, lastSeenAt }) => {
@@ -1285,7 +1308,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
         <View style={[styles.workspaceSidebar, { backgroundColor: theme.header, paddingTop: Math.max(insets.top, 0) + 22 }]}>
           <View style={styles.workspaceBrand}>
             <View style={[styles.workspaceBrandMark, { backgroundColor: theme.accent }]}><Text style={[styles.workspaceBrandMarkText, { color: theme.onAccent }]}>{companyInitials(company?.name)}</Text></View>
-            <View style={styles.flex}><Text numberOfLines={1} style={[styles.workspaceBrandName, { color: theme.headerText }]}>{company?.name ?? 'Chatto'}</Text><Text style={[styles.workspaceBrandSub, { color: theme.headerMuted }]}>Chatto workspace</Text></View>
+            <View style={styles.flex}><Text numberOfLines={1} style={[styles.workspaceBrandName, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text><Text style={[styles.workspaceBrandSub, { color: theme.headerMuted }]}>Nexochat workspace</Text></View>
           </View>
           <View style={styles.workspaceSideNav}>{navButton('chats')}{navButton('calendar')}{navButton('calls')}{navButton('settings')}{onBack ? navButton('admin') : null}</View>
           <View style={styles.workspaceSideFooter}>{navButton('logout')}</View>
@@ -1297,7 +1320,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
             <Pressable accessibilityRole="button" accessibilityLabel="Change profile photo" disabled={uploadingPhoto || !currentUser} onPress={changeProfilePhoto} style={({ pressed }) => [styles.profilePhotoButton, pressed && styles.pressed]}>
               {uploadingPhoto ? <ActivityIndicator size="small" color={theme.headerText} /> : <ProfileAvatar token={token} photoUrl={currentUser?.profile_photo_url} initials={companyInitials(currentUser ? [currentUser.first_name, currentUser.last_name].filter(Boolean).join(' ') : company?.name)} size={38} />}
             </Pressable>
-            <View><Text style={styles.headerCompany}>{headerTitle}</Text><Text style={styles.headerSection}>{headerSubtitle}</Text></View>
+            <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>{headerTitle}</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>{headerSubtitle}</Text></View>
           </View>
           <View style={styles.headerActions}>
             {showDirectory ? <IconButton label="Back to chats" onPress={() => setShowDirectory(false)} icon={<X size={20} color="#ffffff" />} dark /> : <IconButton label="Start new chat" onPress={() => setShowDirectory(true)} icon={<UserPlus size={20} color="#ffffff" />} dark />}
@@ -1341,7 +1364,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
               <>
                 {meetingNotice ? <FeedbackMessage type="success" message={meetingNotice} /> : null}
                 <View style={styles.workspaceSectionHead}>
-                  <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.text }]}>Upcoming meetings</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Schedule and review meetings saved for this workspace.</Text></View>
+                  <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Upcoming meetings</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Schedule and review meetings saved for this workspace.</Text></View>
                   <Pressable accessibilityRole="button" accessibilityLabel="Schedule new meeting" onPress={() => { if (showMeetingForm && !editingMeetingId) resetMeetingEditor(); else { setMeetingForm(emptyMeetingForm()); setEditingMeetingId(null); setShowMeetingForm(true); setMeetingParticipantSearch(''); } setMeetingNotice(''); setError(''); }} style={({ pressed }) => [styles.compactPrimaryButton, { backgroundColor: theme.accent }, pressed && styles.pressed]}><CalendarDays size={16} color={theme.onAccent} /><Text style={[styles.compactPrimaryText, { color: theme.onAccent }]}>New meeting</Text></Pressable>
                 </View>
                 {showMeetingForm ? <View style={[styles.meetingFormCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -1376,7 +1399,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
               </>
             ) : workspaceTab === 'calls' ? (
               <>
-                <View style={styles.workspaceSectionHead}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.text }]}>Recent calls</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Audio and video call activity for your account.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Refresh call history" disabled={loadingCalls} onPress={loadCallHistory} style={({ pressed }) => [styles.refreshButton, styles.callsRefreshButton, pressed && styles.pressed]}>{loadingCalls ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}<Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text></Pressable></View>
+                <View style={styles.workspaceSectionHead}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Recent calls</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Audio and video call activity for your account.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Refresh call history" disabled={loadingCalls} onPress={loadCallHistory} style={({ pressed }) => [styles.refreshButton, styles.callsRefreshButton, pressed && styles.pressed]}>{loadingCalls ? <ActivityIndicator size="small" color={theme.accent} /> : <RefreshCw size={16} color={theme.accent} />}<Text style={[styles.refreshText, { color: theme.accent }]}>Refresh</Text></Pressable></View>
                 <View style={styles.callSummaryRow}><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: theme.text }]}>{callHistory.length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Total</Text></View><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: theme.accent }]}>{callHistory.filter((call) => call.created_by === currentUser?.id).length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Outgoing</Text></View><View style={[styles.callSummaryCard, { backgroundColor: theme.surface, borderColor: theme.border }]}><Text style={[styles.callSummaryNumber, { color: '#D14343' }]}>{callHistory.filter((call) => ['missed', 'declined', 'failed'].includes(call.status) || ['missed', 'declined'].includes(call.participant_status || '')).length}</Text><Text style={[styles.callSummaryLabel, { color: theme.muted }]}>Missed</Text></View></View>
                 {loadingCalls && callHistory.length === 0 ? <ActivityIndicator color={theme.accent} style={styles.listLoader} /> : callHistory.length === 0 ? <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><Phone size={31} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>No previous calls</Text><Text style={[styles.emptyText, { color: theme.muted }]}>Completed and missed calls will appear here.</Text></View> : <View style={styles.workspaceConversationList}>{callHistory.map((call) => {
                   const conversation = conversations.find((item) => item.id === call.conversation_id);
@@ -1388,7 +1411,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
                 })}</View>}
               </>
             ) : (
-              <SettingsPanel token={token} ringtone={ringtone} uploadingPhoto={uploadingPhoto} onChangeProfilePhoto={changeProfilePhoto} onRingtoneChange={changeRingtone} onManageUsers={onManageUsers} onLogout={onLogout} />
+              <SettingsPanel token={token} ringtone={ringtone} uploadingPhoto={uploadingPhoto} onChangeProfilePhoto={changeProfilePhoto} onRingtoneChange={changeRingtone} onManageUsers={onManageUsers} onOpenStudio={onOpenStudio} onLogout={onLogout} />
             )}
           </View>
         </ScrollView>
@@ -1399,6 +1422,7 @@ function PeopleDirectoryScreen({ token, pendingDeepLink, onPendingDeepLinkHandle
 }
 
 function CreateGroupScreen({ token, people, onCreated, onBack, onLogout }: { token: string; people: DirectoryUser[]; onCreated: (group: GroupConversation) => void; onBack: () => void; onLogout: () => Promise<void> }) {
+  const { theme } = useTheme();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [memberIds, setMemberIds] = useState<string[]>([]);
@@ -1434,13 +1458,13 @@ function CreateGroupScreen({ token, people, onCreated, onBack, onLogout }: { tok
       <ScreenHeader>
         <View style={styles.headerIdentity}>
           <IconButton label="Back to people" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark />
-          <View><Text style={styles.headerCompany}>Create group</Text><Text style={styles.headerSection}>Group chat and calling</Text></View>
+          <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Create group</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Group chat and calling</Text></View>
         </View>
         <IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark />
       </ScreenHeader>
       <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled">
         <View style={styles.formInner}>
-          <Field label="Group name" value={name} onChangeText={setName} icon={<Users size={18} color="#69737d" />} />
+          <Field label="Group name" value={name} onChangeText={setName} icon={<Users size={18} color="#6E5058" />} />
           <Text style={styles.inputLabel}>Description (optional)</Text>
           <TextInput accessibilityLabel="Group description" value={description} onChangeText={setDescription} placeholder="What is this group for?" placeholderTextColor="#89939d" multiline maxLength={500} style={styles.descriptionInput} />
           <Text style={styles.inputLabel}>Members · {memberIds.length} selected</Text>
@@ -1470,7 +1494,7 @@ function IncomingCallScreen({ token, call, callerPhotoUrl, busy, preserveAudioSe
   const callerName = [call.caller_first_name, call.caller_last_name].filter(Boolean).join(' ') || 'Colleague';
   const callName = call.group_name || callerName;
   const callKind = `${call.call_type === 'video' ? 'Video' : 'Voice'} Call`;
-  const sourceLine = call.group_id ? `${callerName} · Group` : call.company_name ? `${call.company_name} · Chatto` : 'Chatto';
+  const sourceLine = call.group_id ? `${callerName} · Group` : call.company_name ? `${call.company_name} · Nexochat` : 'Nexochat';
   return (
     <View style={[styles.incomingCallPage, { backgroundColor: theme.page }]}>
       <IncomingRingtone preserveAudioSession={preserveAudioSession} ringtone={ringtone} />
@@ -1515,7 +1539,21 @@ function IncomingCallScreen({ token, call, callerPhotoUrl, busy, preserveAudioSe
   );
 }
 
-function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, onRingtoneChange, onManageUsers, onLogout }: { token: string; ringtone: RingtoneId; uploadingPhoto: boolean; onChangeProfilePhoto: () => Promise<void>; onRingtoneChange: (ringtone: RingtoneId) => void; onManageUsers?: () => void; onLogout: () => Promise<void> }) {
+function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, onRingtoneChange, onManageUsers, onOpenStudio, onLogout }: { token: string; ringtone: RingtoneId; uploadingPhoto: boolean; onChangeProfilePhoto: () => Promise<void>; onRingtoneChange: (ringtone: RingtoneId) => void; onManageUsers?: () => void; onOpenStudio?: () => void; onLogout: () => Promise<void> }) {
+  const [studioAccessToken, setStudioAccessToken] = useState<string | null>(null);
+  const showStudioEntry = Boolean(onOpenStudio);
+  useEffect(() => {
+    if (!showStudioEntry) return;
+    let active = true;
+    getStudioAccess(token)
+      .then(async ({ roles, company, canManageMembers }) => {
+        const canOpen = canManageMembers || roles.length > 0
+          || (company.enabled && (await getStudioSocialAccounts(token)).accounts.length > 0);
+        if (active) setStudioAccessToken(canOpen ? token : null);
+      })
+      .catch(() => { if (active) setStudioAccessToken(null); });
+    return () => { active = false; };
+  }, [token, showStudioEntry]);
   const { selection, theme, setTheme } = useTheme();
   const [section, setSection] = useState<'menu' | 'appearance' | 'notifications' | 'ringtones'>('menu');
   const [previewingRingtone, setPreviewingRingtone] = useState<RingtoneId | null>(null);
@@ -1579,7 +1617,7 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
               <View style={styles.settingsTitleRow}>
                 <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Settings size={24} color={theme.accent} /></View>
                 <View style={styles.flex}>
-                  <Text style={[styles.screenTitle, { color: theme.text }]}>Settings</Text>
+                  <Text style={[styles.screenTitle, { color: theme.headerText }]}>Settings</Text>
                   <Text style={[styles.screenSubtitle, { color: theme.muted }]}>Choose a section. More preferences can be added here later.</Text>
                 </View>
               </View>
@@ -1594,6 +1632,12 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
                   <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>User management</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>Assign admins, edit details, or delete users</Text></View>
                   <ChevronRight size={21} color={theme.muted} />
                 </Pressable> : null}
+                {onOpenStudio && studioAccessToken === token ? (
+                  <Pressable accessibilityRole="button" onPress={onOpenStudio} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
+                    <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><FileText size={24} color={theme.accent} /></View>
+                    <Text style={[styles.themeName, { color: theme.text }]}>Social Media Studio</Text>
+                  </Pressable>
+                ) : null}
                 <Pressable accessibilityRole="button" accessibilityLabel="Open appearance settings" onPress={() => setSection('appearance')} style={({ pressed }) => [styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }, pressed && styles.pressed]}>
                   <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Settings size={24} color={theme.accent} /></View>
                   <View style={styles.flex}><Text style={[styles.themeName, { color: theme.text }]}>Appearance</Text><Text style={[styles.themeDescription, { color: theme.muted }]}>Theme, colours, and display style</Text></View>
@@ -1620,7 +1664,7 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
             <>
               <View style={styles.settingsTitleRow}>
                 <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Settings size={24} color={theme.accent} /></View>
-                <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.text }]}>Appearance</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Choose the look that feels best. Changes apply immediately and stay on this device.</Text></View>
+                <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Appearance</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Choose the look that feels best. Changes apply immediately and stay on this device.</Text></View>
               </View>
               <View accessibilityRole="radiogroup" style={styles.themeGrid}>
                 {options.map((option) => {
@@ -1634,7 +1678,7 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
             <>
               <View style={styles.settingsTitleRow}>
                 <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Bell size={24} color={theme.accent} /></View>
-                <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.text }]}>Background notifications</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Receive message and incoming-call alerts when Chatto is closed or in the background.</Text></View>
+                <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Background notifications</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Receive message and incoming-call alerts when Nexochat is closed or in the background.</Text></View>
               </View>
               <View style={[styles.settingsMenuCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                 <View style={[styles.settingsIcon, { backgroundColor: webPushState?.status === 'enabled' ? theme.avatar : theme.surfaceAlt }]}><Bell size={24} color={webPushState?.status === 'enabled' ? theme.accent : theme.muted} /></View>
@@ -1646,14 +1690,14 @@ function SettingsPanel({ token, ringtone, uploadingPhoto, onChangeProfilePhoto, 
                 : webPushState?.status === 'available'
                   ? <Pressable accessibilityRole="button" accessibilityLabel="Enable background notifications" disabled={updatingWebPush} onPress={turnOnWebPush} style={({ pressed }) => [styles.compactPrimaryButton, { backgroundColor: theme.accent, marginTop: 16 }, pressed && styles.pressed]}>{updatingWebPush ? <ActivityIndicator size="small" color={theme.onAccent} /> : <><Bell size={17} color={theme.onAccent} /><Text style={[styles.compactPrimaryText, { color: theme.onAccent }]}>Enable message and call alerts</Text></>}</Pressable>
                   : null}
-              <Text style={[styles.settingsNote, { color: theme.muted }]}>On iPhone, Chatto must be opened from its Home Screen icon. iOS controls the notification sound and does not allow a web link to show the native CallKit screen.</Text>
+              <Text style={[styles.settingsNote, { color: theme.muted }]}>On iPhone, Nexochat must be opened from its Home Screen icon. iOS controls the notification sound and does not allow a web link to show the native CallKit screen.</Text>
             </>
           ) : (
             <>
               {previewingRingtone ? <RingtonePreview ringtone={previewingRingtone} /> : null}
               <View style={styles.settingsTitleRow}>
                 <View style={[styles.settingsIcon, { backgroundColor: theme.avatar }]}><Bell size={24} color={theme.accent} /></View>
-                <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.text }]}>Ringtones</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Choose the sound used while Chatto is open. Tap a ringtone to select and preview it.</Text></View>
+                <View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Ringtones</Text><Text style={[styles.screenSubtitle, { color: theme.muted }]}>Choose the sound used while Nexochat is open. Tap a ringtone to select and preview it.</Text></View>
               </View>
               <View accessibilityRole="radiogroup" style={styles.themeGrid}>
                 {RINGTONE_OPTIONS.map((option) => {
@@ -1679,7 +1723,7 @@ function ConversationInboxScreen({ token, conversations, onSelect, onBack }: { t
       <ScreenHeader>
         <View style={styles.headerIdentity}>
           <IconButton label="Back to people" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark />
-          <View><Text style={styles.headerCompany}>Recent messages</Text><Text style={styles.headerSection}>Latest activity</Text></View>
+          <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Recent messages</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Latest activity</Text></View>
         </View>
       </ScreenHeader>
       <ScrollView contentContainerStyle={[styles.listPage, { backgroundColor: theme.page }]}>
@@ -1778,7 +1822,7 @@ function VoiceMessagePlayer({ token, conversationId, attachment, mine, onSelect 
       style={[styles.voiceMessageCard, mine && styles.voiceMessageCardMine]}
     >
       <View style={[styles.voicePlayButton, mine && styles.voicePlayButtonMine]}>
-        {!source || status.isBuffering ? <ActivityIndicator size="small" color={mine ? '#ffffff' : '#13795b'} /> : status.playing ? <Pause size={17} color={mine ? '#ffffff' : '#13795b'} fill={mine ? '#ffffff' : '#13795b'} /> : <Play size={17} color={mine ? '#ffffff' : '#13795b'} fill={mine ? '#ffffff' : '#13795b'} />}
+        {!source || status.isBuffering ? <ActivityIndicator size="small" color={mine ? '#ffffff' : '#146A5A'} /> : status.playing ? <Pause size={17} color={mine ? '#ffffff' : '#146A5A'} fill={mine ? '#ffffff' : '#146A5A'} /> : <Play size={17} color={mine ? '#ffffff' : '#146A5A'} fill={mine ? '#ffffff' : '#146A5A'} />}
       </View>
       <View style={styles.voiceMessageIdentity}>
         <View style={styles.voiceWaveform}>
@@ -2270,7 +2314,7 @@ function DirectChatScreen({ token, person, group, callBusy, onStartCall, onBack,
                       <VoiceMessagePlayer key={attachment.id} token={token} conversationId={conversationId!} attachment={attachment} mine={mine} onSelect={selectionMode ? () => toggleMessageSelection(message.id) : undefined} />
                     ) : (
                       <Pressable key={attachment.id} accessibilityRole="button" accessibilityLabel={selectionMode ? 'Select attachment message' : `Download ${attachment.file_name}`} onPress={selectionMode ? () => toggleMessageSelection(message.id) : () => handleDownload(attachment.id, attachment.file_name)} style={[styles.attachmentCard, mine && styles.attachmentCardMine]}>
-                        {attachment.mime_type?.startsWith('image/') ? <Paperclip size={17} color={mine ? '#ffffff' : '#13795b'} /> : <FileText size={17} color={mine ? '#ffffff' : '#13795b'} />}
+                        {attachment.mime_type?.startsWith('image/') ? <Paperclip size={17} color={mine ? '#ffffff' : '#146A5A'} /> : <FileText size={17} color={mine ? '#ffffff' : '#146A5A'} />}
                         <View style={styles.attachmentIdentity}><Text numberOfLines={1} style={[styles.attachmentName, mine && styles.attachmentNameMine]}>{attachment.file_name}</Text><Text style={[styles.attachmentSize, mine && styles.attachmentSizeMine]}>{formatFileSize(Number(attachment.file_size))}</Text></View>
                         <Download size={16} color={mine ? '#ffffff' : '#52616c'} />
                       </Pressable>
@@ -2348,6 +2392,7 @@ function UserListScreen({
   token,
   onCreate,
   onOpenCompany,
+  onOpenStudio,
   onPeople,
   onEdit,
   onLogout,
@@ -2355,6 +2400,7 @@ function UserListScreen({
   token: string;
   onCreate: () => void;
   onOpenCompany?: () => void;
+  onOpenStudio: () => void;
   onPeople: () => void;
   onEdit: (user: User) => void;
   onLogout: () => Promise<void>;
@@ -2436,8 +2482,8 @@ function UserListScreen({
             <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
           </View>
           <View>
-            <Text style={styles.headerCompany}>{company?.name ?? 'Chatto'}</Text>
-            <Text style={styles.headerSection}>User administration</Text>
+            <Text style={[styles.headerCompany, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text>
+            <Text style={[styles.headerSection, { color: theme.headerMuted }]}>User administration</Text>
           </View>
         </View>
         <View style={styles.headerActions}>
@@ -2449,7 +2495,7 @@ function UserListScreen({
         <View style={styles.listInner}>
           <View style={styles.listTitleRow}>
             <View style={styles.flex}>
-              <Text style={[styles.screenTitle, { color: theme.text }]}>Users</Text>
+              <Text style={[styles.screenTitle, { color: theme.headerText }]}>Users</Text>
               <Text style={[styles.screenSubtitle, { color: theme.muted }]}>{users.length} account{users.length === 1 ? '' : 's'} in this company</Text>
             </View>
             <View style={styles.titleActions}>
@@ -2459,6 +2505,10 @@ function UserListScreen({
                   <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>Open company</Text>
                 </Pressable>
               ) : null}
+              <Pressable accessibilityRole="button" onPress={onOpenStudio} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}>
+                <FileText size={17} color={theme.accent} />
+                <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>Social Media Studio</Text>
+              </Pressable>
               <Pressable accessibilityRole="button" onPress={onPeople} style={({ pressed }) => [styles.compactSecondaryButton, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }, pressed && styles.pressed]}>
                 <MessageCircle size={17} color={theme.accent} />
                 <Text style={[styles.compactSecondaryText, { color: theme.accent }]}>People</Text>
@@ -2556,6 +2606,7 @@ function EditUserScreen({
   onBack: () => void;
   onLogout: () => Promise<void>;
 }) {
+  const { theme } = useTheme();
   const [form, setForm] = useState<UserEditForm>({
     firstName: user.first_name,
     lastName: user.last_name ?? '',
@@ -2637,7 +2688,7 @@ function EditUserScreen({
       <ScreenHeader>
         <View style={styles.headerIdentity}>
           <View style={styles.smallBrandMark}><Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text></View>
-          <View><Text style={styles.headerCompany}>{company?.name ?? 'Chatto'}</Text><Text style={styles.headerSection}>User administration</Text></View>
+          <View><Text style={[styles.headerCompany, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>User administration</Text></View>
         </View>
         <View style={styles.headerActions}>
           <IconButton label="Back to users" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark />
@@ -2647,21 +2698,21 @@ function EditUserScreen({
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled">
           <View style={styles.formInner}>
-            <View style={styles.titleRow}><View style={styles.flex}><Text style={styles.screenTitle}>User details</Text><Text style={styles.screenSubtitle}>View and update {fullName}'s account information.</Text></View></View>
+            <View style={styles.titleRow}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>User details</Text><Text style={styles.screenSubtitle}>View and update {fullName}'s account information.</Text></View></View>
             {error ? <FeedbackMessage type="error" message={error} /> : null}
-            {loading ? <ActivityIndicator color="#13795b" style={styles.listLoader} /> : (
+            {loading ? <ActivityIndicator color="#146A5A" style={styles.listLoader} /> : (
               <>
-                <SectionLabel icon={<Pencil size={17} color="#13795b" />} label="Employee details" />
+                <SectionLabel icon={<Pencil size={17} color="#146A5A" />} label="Employee details" />
                 <View style={styles.twoColumnRow}>
                   <View style={styles.column}><Field label="First name *" value={form.firstName} onChangeText={(value) => updateField('firstName', value)} error={fieldErrors.firstName} /></View>
                   <View style={styles.column}><Field label="Last name" value={form.lastName} onChangeText={(value) => updateField('lastName', value)} /></View>
                 </View>
                 <View style={styles.twoColumnRow}>
                   <View style={styles.column}><Field label="Employee code" value={form.employeeCode} onChangeText={(value) => updateField('employeeCode', value)} autoCapitalize="characters" /></View>
-                  <View style={styles.column}><Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#69737d" />} /></View>
+                  <View style={styles.column}><Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#6E5058" />} /></View>
                 </View>
                 {user.mobile_number ? (
-                  <Field label="Mobile number with country code *" value={form.mobileNumber} onChangeText={(value) => updateField('mobileNumber', value)} keyboardType="phone-pad" error={fieldErrors.mobileNumber} icon={<Phone size={18} color="#69737d" />} />
+                  <Field label="Mobile number with country code *" value={form.mobileNumber} onChangeText={(value) => updateField('mobileNumber', value)} keyboardType="phone-pad" error={fieldErrors.mobileNumber} icon={<Phone size={18} color="#6E5058" />} />
                 ) : (
                   <View style={styles.fieldGroup}><Text style={styles.inputLabel}>Username</Text><View style={styles.readOnlyValue}><Text style={styles.readOnlyValueText}>@{user.username}</Text></View></View>
                 )}
@@ -2669,9 +2720,9 @@ function EditUserScreen({
                   <View style={styles.column}><Field label="Work country code" value={form.countryCode} onChangeText={(value) => updateField('countryCode', value)} placeholder="IN" autoCapitalize="characters" maxLength={2} error={fieldErrors.countryCode} /></View>
                   <View style={styles.column}><Field label="Work timezone" value={form.timezone} onChangeText={(value) => updateField('timezone', value)} placeholder="Asia/Kolkata" autoCapitalize="none" error={fieldErrors.timezone} /></View>
                 </View>
-                <Field label="Email" value={form.email} onChangeText={(value) => updateField('email', value)} keyboardType="email-address" autoCapitalize="none" error={fieldErrors.email} icon={<Mail size={18} color="#69737d" />} />
+                <Field label="Email" value={form.email} onChangeText={(value) => updateField('email', value)} keyboardType="email-address" autoCapitalize="none" error={fieldErrors.email} icon={<Mail size={18} color="#6E5058" />} />
 
-                <SectionLabel icon={<ShieldCheck size={17} color="#13795b" />} label="Access" />
+                <SectionLabel icon={<ShieldCheck size={17} color="#146A5A" />} label="Access" />
                 <Text style={styles.inputLabel}>Role</Text>
                 {user.role === 'super_admin' ? <View style={styles.readOnlyValue}><Text style={styles.readOnlyValueText}>Super admin</Text></View> : (
                   <View style={styles.segmentedControl}>
@@ -2689,7 +2740,7 @@ function EditUserScreen({
 
                 <View style={styles.passwordShortcut}>
                   <View style={styles.flex}><Text style={styles.passwordShortcutTitle}>Account password</Text><Text style={styles.passwordShortcutText}>Set a new password for this user.</Text></View>
-                  <Pressable accessibilityRole="button" onPress={onPassword} style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}><KeyRound size={16} color="#13795b" /><Text style={styles.secondaryButtonText}>Change password</Text></Pressable>
+                  <Pressable accessibilityRole="button" onPress={onPassword} style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}><KeyRound size={16} color="#146A5A" /><Text style={styles.secondaryButtonText}>Change password</Text></Pressable>
                 </View>
                 <View style={styles.footerActions}><PrimaryButton label="Save changes" loading={submitting} onPress={handleSave} icon={<Check size={19} color="#ffffff" />} /></View>
               </>
@@ -2702,6 +2753,7 @@ function EditUserScreen({
 }
 
 function ChangePasswordScreen({ token, user, onBack, onDone, onLogout }: { token: string; user: User; onBack: () => void; onDone: () => void; onLogout: () => Promise<void> }) {
+  const { theme } = useTheme();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -2728,12 +2780,12 @@ function ChangePasswordScreen({ token, user, onBack, onDone, onLogout }: { token
   return (
     <View style={styles.flex}>
       <ScreenHeader>
-        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><KeyRound size={18} color="#202830" /></View><View><Text style={styles.headerCompany}>Chatto</Text><Text style={styles.headerSection}>Password management</Text></View></View>
+        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><KeyRound size={18} color="#202830" /></View><View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Nexochat</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Password management</Text></View></View>
         <View style={styles.headerActions}><IconButton label="Back to user details" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark /><IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark /></View>
       </ScreenHeader>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled"><View style={styles.passwordForm}>
-          <View style={styles.titleRow}><View style={styles.flex}><Text style={styles.screenTitle}>Change password</Text><Text style={styles.screenSubtitle}>Set a new sign-in password for {fullName}.</Text></View></View>
+          <View style={styles.titleRow}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Change password</Text><Text style={styles.screenSubtitle}>Set a new sign-in password for {fullName}.</Text></View></View>
           {error ? <FeedbackMessage type="error" message={error} /> : null}
           <Field label="New password *" value={newPassword} onChangeText={setNewPassword} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color="#4d5964" /> : <Eye size={19} color="#4d5964" />} />} />
           <Field label="Confirm new password *" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry={!showPassword} autoCapitalize="none" />
@@ -2751,6 +2803,7 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
   onBack: () => void;
   onLogout: () => Promise<void>;
 }) {
+  const { theme } = useTheme();
   const [form, setForm] = useState<NewCompanyInput>({
     name: '', slug: '', country: '', timezone: 'Asia/Riyadh', departments: [],
     admin: { firstName: '', lastName: '', loginMethod: 'mobile', dialCode: '+966', mobileNumber: '', username: '', email: '', password: '' },
@@ -2795,24 +2848,24 @@ function CreateCompanyScreen({ token, onCreated, onBack, onLogout }: {
   return (
     <View style={styles.flex}>
       <ScreenHeader>
-        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><Building2 size={20} color="#202830" /></View><View><Text style={styles.headerCompany}>Chatto</Text><Text style={styles.headerSection}>Company administration</Text></View></View>
+        <View style={styles.headerIdentity}><View style={styles.smallBrandMark}><Building2 size={20} color="#202830" /></View><View><Text style={[styles.headerCompany, { color: theme.headerText }]}>Nexochat</Text><Text style={[styles.headerSection, { color: theme.headerMuted }]}>Company administration</Text></View></View>
         <View style={styles.headerActions}><IconButton label="Back to users" onPress={onBack} icon={<ChevronLeft size={21} color="#ffffff" />} dark /><IconButton label="Sign out" onPress={onLogout} icon={<LogOut size={20} color="#ffffff" />} dark /></View>
       </ScreenHeader>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.formPage} keyboardShouldPersistTaps="handled"><View style={styles.formInner}>
-          <View style={styles.titleRow}><View style={styles.flex}><Text style={styles.screenTitle}>Open new company</Text><Text style={styles.screenSubtitle}>Create the company and its first Company Admin in one secure step.</Text></View></View>
+          <View style={styles.titleRow}><View style={styles.flex}><Text style={[styles.screenTitle, { color: theme.headerText }]}>Open new company</Text><Text style={styles.screenSubtitle}>Create the company and its first Company Admin in one secure step.</Text></View></View>
           {error ? <FeedbackMessage type="error" message={error} /> : null}
-          <SectionLabel icon={<Building2 size={17} color="#13795b" />} label="Company details" />
+          <SectionLabel icon={<Building2 size={17} color="#146A5A" />} label="Company details" />
           <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Company name *" value={form.name} onChangeText={(name) => { updateCompany('name', name); if (!form.slug) updateCompany('slug', name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')); }} /></View><View style={styles.column}><Field label="Company slug *" value={form.slug} onChangeText={(value) => updateCompany('slug', value.toLowerCase())} autoCapitalize="none" placeholder="acme-trading" /></View></View>
           <View style={styles.twoColumnRow}><View style={styles.column}><Field label="Country" value={form.country} onChangeText={(value) => updateCompany('country', value)} /></View><View style={styles.column}><Field label="Timezone *" value={form.timezone} onChangeText={(value) => updateCompany('timezone', value)} autoCapitalize="none" placeholder="Asia/Riyadh" /></View></View>
           <Field label="Initial departments (comma separated)" value={departmentText} onChangeText={setDepartmentText} placeholder="Management, Sales, Operations" />
 
-          <SectionLabel icon={<ShieldCheck size={17} color="#13795b" />} label="First Company Admin" />
+          <SectionLabel icon={<ShieldCheck size={17} color="#146A5A" />} label="First Company Admin" />
           <View style={styles.twoColumnRow}><View style={styles.column}><Field label="First name *" value={form.admin.firstName} onChangeText={(value) => updateAdmin('firstName', value)} /></View><View style={styles.column}><Field label="Last name" value={form.admin.lastName} onChangeText={(value) => updateAdmin('lastName', value)} /></View></View>
           <Text style={styles.inputLabel}>Admin login method</Text>
           <View style={styles.segmentedControl}><Segment label="Mobile number" selected={form.admin.loginMethod === 'mobile'} onPress={() => setForm({ ...form, admin: { ...form.admin, loginMethod: 'mobile', username: '' } })} /><Segment label="Username" selected={form.admin.loginMethod === 'username'} onPress={() => setForm({ ...form, admin: { ...form.admin, loginMethod: 'username', mobileNumber: '' } })} /></View>
-          {form.admin.loginMethod === 'mobile' ? <PhoneIdentityField label="Admin mobile number *" dialCode={form.admin.dialCode} onDialCodeChange={(value) => updateAdmin('dialCode', value)} value={form.admin.mobileNumber} onChangeText={(value) => updateAdmin('mobileNumber', value)} /> : <Field label="Admin username *" value={form.admin.username} onChangeText={(value) => updateAdmin('username', value)} autoCapitalize="none" icon={<Users size={18} color="#69737d" />} />}
-          <Field label="Admin email" value={form.admin.email} onChangeText={(value) => updateAdmin('email', value)} keyboardType="email-address" autoCapitalize="none" icon={<Mail size={18} color="#69737d" />} />
+          {form.admin.loginMethod === 'mobile' ? <PhoneIdentityField label="Admin mobile number *" dialCode={form.admin.dialCode} onDialCodeChange={(value) => updateAdmin('dialCode', value)} value={form.admin.mobileNumber} onChangeText={(value) => updateAdmin('mobileNumber', value)} /> : <Field label="Admin username *" value={form.admin.username} onChangeText={(value) => updateAdmin('username', value)} autoCapitalize="none" icon={<Users size={18} color="#6E5058" />} />}
+          <Field label="Admin email" value={form.admin.email} onChangeText={(value) => updateAdmin('email', value)} keyboardType="email-address" autoCapitalize="none" icon={<Mail size={18} color="#6E5058" />} />
           <Field label="Temporary password *" value={form.admin.password} onChangeText={(value) => updateAdmin('password', value)} secureTextEntry={!showPassword} autoCapitalize="none" rightAction={<IconButton label={showPassword ? 'Hide password' : 'Show password'} onPress={() => setShowPassword(!showPassword)} icon={showPassword ? <EyeOff size={19} color="#4d5964" /> : <Eye size={19} color="#4d5964" />} />} />
           <View style={styles.footerActions}><PrimaryButton label="Open company" loading={submitting} onPress={handleCreateCompany} icon={<Building2 size={19} color="#ffffff" />} /></View>
         </View></ScrollView>
@@ -2832,6 +2885,7 @@ function CreateUserScreen({
   onBack: () => void;
   onLogout: () => Promise<void>;
 }) {
+  const { theme } = useTheme();
   const [form, setForm] = useState<UserForm>(emptyForm);
   const [company, setCompany] = useState<Company | null>(null);
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -2928,8 +2982,8 @@ function CreateUserScreen({
             <Text style={styles.smallBrandMarkText}>{companyInitials(company?.name)}</Text>
           </View>
           <View>
-            <Text style={styles.headerCompany}>{company?.name ?? 'Chatto'}</Text>
-            <Text style={styles.headerSection}>User administration</Text>
+            <Text style={[styles.headerCompany, { color: theme.headerText }]}>{company?.name ?? 'Nexochat'}</Text>
+            <Text style={[styles.headerSection, { color: theme.headerMuted }]}>User administration</Text>
           </View>
         </View>
         <View style={styles.headerActions}>
@@ -2942,7 +2996,7 @@ function CreateUserScreen({
           <View style={styles.formInner}>
             <View style={styles.titleRow}>
               <View style={styles.flex}>
-                <Text style={styles.screenTitle}>Create user</Text>
+                <Text style={[styles.screenTitle, { color: theme.headerText }]}>Create user</Text>
                 <Text style={styles.screenSubtitle}>Add an employee and assign their access.</Text>
               </View>
             </View>
@@ -2950,7 +3004,7 @@ function CreateUserScreen({
             {success ? <FeedbackMessage type="success" message={success} /> : null}
             {error ? <FeedbackMessage type="error" message={error} /> : null}
 
-            <SectionLabel icon={<UserPlus size={17} color="#13795b" />} label="Employee details" />
+            <SectionLabel icon={<UserPlus size={17} color="#146A5A" />} label="Employee details" />
             <View style={styles.twoColumnRow}>
               <View style={styles.column}>
                 <Field label="First name *" value={form.firstName} onChangeText={(value) => updateField('firstName', value)} error={fieldErrors.firstName} />
@@ -2964,7 +3018,7 @@ function CreateUserScreen({
                 <Field label="Employee code" value={form.employeeCode} onChangeText={(value) => updateField('employeeCode', value)} autoCapitalize="characters" />
               </View>
               <View style={styles.column}>
-                <Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#69737d" />} />
+                <Field label="Job title" value={form.jobTitle} onChangeText={(value) => updateField('jobTitle', value)} icon={<BriefcaseBusiness size={18} color="#6E5058" />} />
               </View>
             </View>
             <Text style={styles.inputLabel}>Login method</Text>
@@ -2988,7 +3042,7 @@ function CreateUserScreen({
                 onChangeText={(value) => updateField('username', value)}
                 autoCapitalize="none"
                 error={fieldErrors.username}
-                icon={<Users size={18} color="#69737d" />}
+                icon={<Users size={18} color="#6E5058" />}
               />
             )}
             <View style={styles.twoColumnRow}>
@@ -3021,10 +3075,10 @@ function CreateUserScreen({
               keyboardType="email-address"
               autoCapitalize="none"
               error={fieldErrors.email}
-              icon={<Mail size={18} color="#69737d" />}
+              icon={<Mail size={18} color="#6E5058" />}
             />
 
-            <SectionLabel icon={<ShieldCheck size={17} color="#13795b" />} label="Access" />
+            <SectionLabel icon={<ShieldCheck size={17} color="#146A5A" />} label="Access" />
             <Text style={styles.inputLabel}>Role</Text>
             <View style={styles.segmentedControl}>
               <Segment label="User" selected={form.role === 'user'} onPress={() => setForm({ ...form, role: 'user' })} />
@@ -3033,7 +3087,7 @@ function CreateUserScreen({
 
             <Text style={styles.inputLabel}>Departments</Text>
             {loadingDepartments ? (
-              <ActivityIndicator color="#13795b" style={styles.departmentLoader} />
+              <ActivityIndicator color="#146A5A" style={styles.departmentLoader} />
             ) : (
               <View style={styles.departmentGrid}>
                 {departments.map((department) => {
@@ -3213,16 +3267,20 @@ function ScreenHeader({ children }: { children: React.ReactNode }) {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.appHeader, { backgroundColor: theme.header, paddingTop: Math.max(insets.top, 0) + 10 }]}>
+    <View style={[styles.appHeader, { backgroundColor: theme.header, borderBottomColor: theme.border, borderBottomWidth: StyleSheet.hairlineWidth, paddingTop: Math.max(insets.top, 0) + 10 }]}>
       {children}
     </View>
   );
 }
 
 function IconButton({ label, icon, onPress, dark = false, disabled = false }: { label: string; icon: React.ReactNode; onPress: () => void | Promise<void>; dark?: boolean; disabled?: boolean }) {
+  const { theme } = useTheme();
+  const headerIcon = dark && isValidElement<{ color?: string }>(icon)
+    ? cloneElement(icon, { color: theme.headerText })
+    : icon;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.iconButton, dark && styles.iconButtonDark, disabled && styles.disabled, pressed && styles.pressed]}>
-      {icon}
+    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.iconButton, dark && [styles.iconButtonDark, { borderColor: theme.border }], disabled && styles.disabled, pressed && styles.pressed]}>
+      {headerIcon}
     </Pressable>
   );
 }
@@ -3245,7 +3303,7 @@ function FeedbackMessage({ type, message }: { type: 'success' | 'error'; message
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#f4f6f8' },
+  safeArea: { flex: 1, backgroundColor: '#FDF6E8' },
   flex: { flex: 1 },
   centered: { alignItems: 'center', justifyContent: 'center' },
   incomingCallPage: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 24, paddingTop: 50, paddingBottom: 30, overflow: 'hidden' },
@@ -3280,7 +3338,7 @@ const styles = StyleSheet.create({
   loginHero: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 8, marginBottom: 22 },
   loginPanel: { borderRadius: 24, paddingHorizontal: 22, paddingVertical: 28, shadowColor: '#000000', shadowOpacity: 0.16, shadowRadius: 24, shadowOffset: { width: 0, height: 12 }, elevation: 8 },
   loginPanelWide: { width: '100%', maxWidth: 430, borderRadius: 18, paddingHorizontal: 34, paddingVertical: 36, shadowOpacity: 0.08 },
-  loginSplitShell: { flex: 1, minHeight: '100%', flexDirection: 'row', backgroundColor: '#ffffff' },
+  loginSplitShell: { flex: 1, minHeight: '100%', flexDirection: 'row', backgroundColor: '#FFFAF1' },
   loginStoryPanel: { width: '46%', minHeight: '100%', paddingHorizontal: 58, paddingTop: 54, paddingBottom: 42, justifyContent: 'space-between' },
   loginStoryBrand: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   loginStoryCompany: { fontSize: 20, fontWeight: '800' },
@@ -3292,49 +3350,49 @@ const styles = StyleSheet.create({
   loginTrustText: { fontSize: 13, fontWeight: '700' },
   loginFormStage: { flex: 1, minHeight: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 50, paddingVertical: 46 },
   loginBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 48 },
-  brandMark: { width: 54, height: 54, borderRadius: 8, backgroundColor: '#13795b', alignItems: 'center', justifyContent: 'center' },
+  brandMark: { width: 54, height: 54, borderRadius: 8, backgroundColor: '#146A5A', alignItems: 'center', justifyContent: 'center' },
   brandMarkText: { color: '#ffffff', fontSize: 20, fontWeight: '800', letterSpacing: 0 },
-  companyName: { color: '#182129', fontSize: 17, fontWeight: '700', letterSpacing: 0 },
-  productLabel: { color: '#69737d', fontSize: 13, marginTop: 3, letterSpacing: 0 },
-  companyCodeHelp: { color: '#69737d', fontSize: 12, lineHeight: 18, marginTop: -8, marginBottom: 18 },
+  companyName: { color: '#2C1820', fontSize: 17, fontWeight: '700', letterSpacing: 0 },
+  productLabel: { color: '#6E5058', fontSize: 13, marginTop: 3, letterSpacing: 0 },
+  companyCodeHelp: { color: '#6E5058', fontSize: 12, lineHeight: 18, marginTop: -8, marginBottom: 18 },
   loginHeading: { marginBottom: 26 },
-  screenTitle: { color: '#182129', fontSize: 25, lineHeight: 31, fontWeight: '700', letterSpacing: 0 },
-  screenSubtitle: { color: '#69737d', fontSize: 14, lineHeight: 20, marginTop: 5, letterSpacing: 0 },
+  screenTitle: { color: '#2C1820', fontSize: 25, lineHeight: 31, fontWeight: '700', letterSpacing: 0 },
+  screenSubtitle: { color: '#6E5058', fontSize: 14, lineHeight: 20, marginTop: 5, letterSpacing: 0 },
   fieldGroup: { marginBottom: 16 },
   inputLabel: { color: '#35414c', fontSize: 13, lineHeight: 18, fontWeight: '600', marginBottom: 7, letterSpacing: 0 },
-  inputShell: { minHeight: 48, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center' },
+  inputShell: { minHeight: 48, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center' },
   inputShellError: { borderColor: '#b42318' },
-  input: { flex: 1, minWidth: 0, height: 46, color: '#182129', fontSize: 15, paddingVertical: 0, letterSpacing: 0 },
+  input: { flex: 1, minWidth: 0, height: 46, color: '#2C1820', fontSize: 15, paddingVertical: 0, letterSpacing: 0 },
   inputWithIcon: { paddingLeft: 10 },
   companyChoiceList: { gap: 10, marginBottom: 18 },
-  companyChoiceCard: { minHeight: 68, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 8, backgroundColor: '#ffffff', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  companyChoiceCard: { minHeight: 68, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
   companyChoiceIcon: { width: 40, height: 40, borderRadius: 8, backgroundColor: '#eef8f4', alignItems: 'center', justifyContent: 'center' },
-  companyChoiceInitials: { color: '#13795b', fontSize: 14, fontWeight: '800' },
-  companyChoiceName: { color: '#182129', fontSize: 15, fontWeight: '700' },
-  companyChoiceRole: { color: '#69737d', fontSize: 12, marginTop: 3 },
-  companyChoiceArrow: { color: '#13795b', fontSize: 28, lineHeight: 30 },
+  companyChoiceInitials: { color: '#146A5A', fontSize: 14, fontWeight: '800' },
+  companyChoiceName: { color: '#2C1820', fontSize: 15, fontWeight: '700' },
+  companyChoiceRole: { color: '#6E5058', fontSize: 12, marginTop: 3 },
+  companyChoiceArrow: { color: '#146A5A', fontSize: 28, lineHeight: 30 },
   backToLoginButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
-  backToLoginText: { color: '#13795b', fontSize: 13, fontWeight: '700' },
-  phoneInputRow: { minHeight: 48, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', flexDirection: 'row', alignItems: 'center' },
-  dialCodeButton: { minHeight: 46, minWidth: 88, borderRightWidth: 1, borderRightColor: '#d8dee3', paddingHorizontal: 12, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center' },
-  dialCodeText: { color: '#182129', fontSize: 15, fontWeight: '700' },
-  dialCodeChevron: { color: '#69737d', fontSize: 9 },
-  phoneNumberInput: { flex: 1, minWidth: 0, height: 46, color: '#182129', fontSize: 15, paddingHorizontal: 13, paddingVertical: 0 },
-  dialCodeMenu: { borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', marginTop: 5, overflow: 'hidden' },
-  dialCodeOption: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#edf0f2' },
+  backToLoginText: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
+  phoneInputRow: { minHeight: 48, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', flexDirection: 'row', alignItems: 'center' },
+  dialCodeButton: { minHeight: 46, minWidth: 88, borderRightWidth: 1, borderRightColor: '#E2C9C5', paddingHorizontal: 12, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center' },
+  dialCodeText: { color: '#2C1820', fontSize: 15, fontWeight: '700' },
+  dialCodeChevron: { color: '#6E5058', fontSize: 9 },
+  phoneNumberInput: { flex: 1, minWidth: 0, height: 46, color: '#2C1820', fontSize: 15, paddingHorizontal: 13, paddingVertical: 0 },
+  dialCodeMenu: { borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', marginTop: 5, overflow: 'hidden' },
+  dialCodeOption: { minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#F3E7DD' },
   dialCodeOptionSelected: { backgroundColor: '#eef8f4' },
   dialCodeCountry: { color: '#35414c', fontSize: 13 },
-  dialCodeOptionCode: { color: '#13795b', fontSize: 13, fontWeight: '700' },
+  dialCodeOptionCode: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
   fieldError: { color: '#b42318', fontSize: 12, marginTop: 5, letterSpacing: 0 },
   iconButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   iconButtonDark: { borderWidth: 1, borderColor: '#57616a', borderRadius: 7 },
   pressed: { opacity: 0.65 },
-  primaryButton: { minHeight: 50, borderRadius: 7, backgroundColor: '#13795b', flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  primaryButton: { minHeight: 50, borderRadius: 7, backgroundColor: '#146A5A', flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
   primaryButtonPressed: { backgroundColor: '#0e654b' },
   primaryButtonText: { color: '#ffffff', fontSize: 15, fontWeight: '700', letterSpacing: 0 },
   disabled: { opacity: 0.65 },
   feedback: { borderLeftWidth: 4, borderRadius: 5, paddingHorizontal: 13, paddingVertical: 11, marginBottom: 18 },
-  feedbackSuccess: { backgroundColor: '#e9f7f0', borderLeftColor: '#13795b' },
+  feedbackSuccess: { backgroundColor: '#e9f7f0', borderLeftColor: '#146A5A' },
   feedbackError: { backgroundColor: '#fff0ee', borderLeftColor: '#b42318' },
   feedbackText: { fontSize: 13, lineHeight: 19, fontWeight: '500', letterSpacing: 0 },
   feedbackTextSuccess: { color: '#095b40' },
@@ -3401,24 +3459,24 @@ const styles = StyleSheet.create({
   notificationButtonWrap: { position: 'relative' },
   notificationBadge: { position: 'absolute', top: -5, right: -5, minWidth: 19, height: 19, borderRadius: 10, backgroundColor: '#d13c32', borderWidth: 2, borderColor: '#202830', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   notificationBadgeText: { color: '#ffffff', fontSize: 9, fontWeight: '800' },
-  smallBrandMark: { width: 38, height: 38, borderRadius: 7, backgroundColor: '#f3b33d', alignItems: 'center', justifyContent: 'center' },
-  smallBrandMarkText: { color: '#202830', fontSize: 14, fontWeight: '800', letterSpacing: 0 },
+  smallBrandMark: { width: 38, height: 38, borderRadius: 7, backgroundColor: '#E9D7D9', alignItems: 'center', justifyContent: 'center' },
+  smallBrandMarkText: { color: '#681A33', fontSize: 14, fontWeight: '800', letterSpacing: 0 },
   headerCompany: { color: '#ffffff', fontSize: 14, fontWeight: '700', letterSpacing: 0 },
   headerSection: { color: '#b8c1c8', fontSize: 11, marginTop: 2, letterSpacing: 0 },
   listPage: { paddingHorizontal: 18, paddingTop: 24, paddingBottom: 44 },
   listInner: { width: '100%', maxWidth: 720, alignSelf: 'center' },
   listTitleRow: { alignItems: 'stretch', gap: 12, marginBottom: 18 },
   titleActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-start', gap: 8 },
-  compactPrimaryButton: { minHeight: 42, borderRadius: 7, backgroundColor: '#13795b', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
+  compactPrimaryButton: { minHeight: 42, borderRadius: 7, backgroundColor: '#146A5A', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
   compactPrimaryText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
   compactSecondaryButton: { minHeight: 42, borderWidth: 1, borderColor: '#9bcbb7', borderRadius: 7, backgroundColor: '#eef8f4', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 14 },
-  compactSecondaryText: { color: '#13795b', fontSize: 13, fontWeight: '700' },
+  compactSecondaryText: { color: '#146A5A', fontSize: 13, fontWeight: '700' },
   refreshButton: { alignSelf: 'flex-end', minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 9, marginBottom: 12 },
-  refreshText: { color: '#13795b', fontSize: 13, fontWeight: '600' },
+  refreshText: { color: '#146A5A', fontSize: 13, fontWeight: '600' },
   listLoader: { marginVertical: 50 },
-  emptyState: { alignItems: 'center', borderWidth: 1, borderColor: '#d8dee3', borderRadius: 8, backgroundColor: '#ffffff', paddingHorizontal: 24, paddingVertical: 42 },
-  emptyTitle: { color: '#27343e', fontSize: 16, fontWeight: '700', marginTop: 12 },
-  emptyText: { color: '#69737d', fontSize: 13, textAlign: 'center', marginTop: 5 },
+  emptyState: { alignItems: 'center', borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', paddingHorizontal: 24, paddingVertical: 42 },
+  emptyTitle: { color: '#681A33', fontSize: 16, fontWeight: '700', marginTop: 12 },
+  emptyText: { color: '#6E5058', fontSize: 13, textAlign: 'center', marginTop: 5 },
   userList: { gap: 12 },
   settingsTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 13, marginBottom: 24 },
   settingsBackButton: { alignSelf: 'flex-start', minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 12 },
@@ -3440,36 +3498,36 @@ const styles = StyleSheet.create({
   groupList: { gap: 9 },
   groupCard: { minHeight: 66, borderWidth: 1, borderColor: '#b8ddcd', borderRadius: 16, backgroundColor: '#f0f9f5', paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11 },
   groupMemberList: { gap: 9, marginBottom: 20 },
-  groupMemberCard: { minHeight: 66, borderWidth: 1, borderColor: '#d8dee3', borderRadius: 8, backgroundColor: '#ffffff', paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11 },
-  groupMemberCardSelected: { borderColor: '#13795b', backgroundColor: '#eef8f4' },
+  groupMemberCard: { minHeight: 66, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', paddingHorizontal: 13, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  groupMemberCardSelected: { borderColor: '#146A5A', backgroundColor: '#eef8f4' },
   memberCheck: { width: 23, height: 23, borderWidth: 1, borderColor: '#aab3ba', borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  memberCheckSelected: { borderColor: '#13795b', backgroundColor: '#13795b' },
-  descriptionInput: { minHeight: 92, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', color: '#182129', fontSize: 15, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 12, marginBottom: 18, textAlignVertical: 'top' },
-  userCard: { borderWidth: 1, borderColor: '#d8dee3', borderRadius: 16, backgroundColor: '#ffffff', padding: 15 },
-  inboxCard: { minHeight: 68, borderWidth: 1, borderColor: '#d8dee3', borderRadius: 16, backgroundColor: '#ffffff', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  memberCheckSelected: { borderColor: '#146A5A', backgroundColor: '#146A5A' },
+  descriptionInput: { minHeight: 92, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', color: '#2C1820', fontSize: 15, paddingHorizontal: 13, paddingTop: 12, paddingBottom: 12, marginBottom: 18, textAlignVertical: 'top' },
+  userCard: { borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 16, backgroundColor: '#FFFAF1', padding: 15 },
+  inboxCard: { minHeight: 68, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 16, backgroundColor: '#FFFAF1', paddingHorizontal: 13, paddingVertical: 11, flexDirection: 'row', alignItems: 'center', gap: 11 },
   inboxCardUnread: { borderColor: '#9bcbb7', backgroundColor: '#f0f9f5' },
-  inboxPreview: { color: '#69737d', fontSize: 12, marginTop: 4 },
+  inboxPreview: { color: '#6E5058', fontSize: 12, marginTop: 4 },
   inboxMeta: { alignItems: 'flex-end', gap: 7 },
   inboxTime: { color: '#89939d', fontSize: 9 },
-  inboxUnreadBadge: { minWidth: 21, height: 21, borderRadius: 11, backgroundColor: '#13795b', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  inboxUnreadBadge: { minWidth: 21, height: 21, borderRadius: 11, backgroundColor: '#146A5A', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
   inboxUnreadText: { color: '#ffffff', fontSize: 10, fontWeight: '800' },
   userCardTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   userAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#e2f1eb', alignItems: 'center', justifyContent: 'center' },
-  userAvatarText: { color: '#13795b', fontSize: 13, fontWeight: '800' },
+  userAvatarText: { color: '#146A5A', fontSize: 13, fontWeight: '800' },
   userIdentity: { flex: 1, minWidth: 0 },
   userNameRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
   userName: { color: '#1e2a33', fontSize: 15, fontWeight: '700' },
   userUnreadCount: { fontSize: 15, fontWeight: '800' },
   userNameOnline: { color: '#169b62' },
-  userMeta: { color: '#69737d', fontSize: 12, marginTop: 3 },
+  userMeta: { color: '#6E5058', fontSize: 12, marginTop: 3 },
   presenceOnlineText: { color: '#169b62' },
   statusBadge: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5 },
   statusBadgeActive: { backgroundColor: '#e7f6ef' },
   statusBadgeInactive: { backgroundColor: '#fcebea' },
   statusText: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
-  statusTextActive: { color: '#13795b' },
+  statusTextActive: { color: '#146A5A' },
   statusTextInactive: { color: '#a32d25' },
-  userDetails: { borderTopWidth: 1, borderTopColor: '#edf0f2', marginTop: 13, paddingTop: 11, gap: 5 },
+  userDetails: { borderTopWidth: 1, borderTopColor: '#F3E7DD', marginTop: 13, paddingTop: 11, gap: 5 },
   userDetailText: { color: '#5d6973', fontSize: 12 },
   statusAction: { alignSelf: 'flex-end', minHeight: 36, borderRadius: 6, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 11, marginTop: 12 },
   cardActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
@@ -3479,32 +3537,32 @@ const styles = StyleSheet.create({
   statusActionActivate: { borderColor: '#b8ddcd', backgroundColor: '#eef8f4' },
   statusActionText: { fontSize: 12, fontWeight: '700' },
   statusActionTextSuspend: { color: '#a32d25' },
-  statusActionTextActivate: { color: '#13795b' },
+  statusActionTextActivate: { color: '#146A5A' },
   deleteUserConfirmation: { borderWidth: 1, borderRadius: 12, padding: 12, marginTop: 12, gap: 10 },
   deleteUserTitle: { fontSize: 13, fontWeight: '800' },
   deleteUserText: { fontSize: 11, lineHeight: 16, marginTop: 3 },
   deleteUserActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 },
   chatComingSoon: { borderColor: '#d4dbe0', backgroundColor: '#f7f9fa' },
-  chatComingSoonText: { color: '#69737d', fontSize: 12, fontWeight: '700' },
+  chatComingSoonText: { color: '#6E5058', fontSize: 12, fontWeight: '700' },
   chatAction: { borderColor: '#9bcbb7', backgroundColor: '#eef8f4' },
-  chatActionText: { color: '#13795b', fontSize: 12, fontWeight: '700' },
+  chatActionText: { color: '#146A5A', fontSize: 12, fontWeight: '700' },
   chatHeaderAvatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#e2f1eb', alignItems: 'center', justifyContent: 'center' },
-  chatPresenceCard: { backgroundColor: '#ffffff', borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5 },
+  chatPresenceCard: { backgroundColor: '#FFFAF1', borderRadius: 7, paddingHorizontal: 10, paddingVertical: 5 },
   chatReceiverName: { color: '#111111' },
   chatReceiverNameOnline: { color: '#169b62' },
   chatPresenceText: { color: '#4f5962' },
-  chatFeedback: { paddingHorizontal: 16, paddingTop: 14, backgroundColor: '#f4f6f8' },
-  chatContent: { flex: 1, position: 'relative', backgroundColor: '#eef1f3' },
+  chatFeedback: { paddingHorizontal: 16, paddingTop: 14, backgroundColor: '#FDF6E8' },
+  chatContent: { flex: 1, position: 'relative', backgroundColor: '#FDF6E8' },
   messageScroller: { flex: 1 },
-  messageList: { flexGrow: 1, paddingHorizontal: 16, paddingTop: 18, paddingBottom: 12, backgroundColor: '#eef1f3' },
+  messageList: { flexGrow: 1, paddingHorizontal: 16, paddingTop: 18, paddingBottom: 12, backgroundColor: '#FDF6E8' },
   emptyMessageList: { justifyContent: 'center' },
   emptyChat: { alignItems: 'center', alignSelf: 'center', maxWidth: 300, padding: 24 },
   messageRow: { width: '100%', marginBottom: 9 },
   messageRowMine: { alignItems: 'flex-end' },
   messageRowTheirs: { alignItems: 'flex-start' },
   messageBubble: { maxWidth: '82%', borderRadius: 14, paddingHorizontal: 13, paddingTop: 9, paddingBottom: 7 },
-  messageBubbleMine: { backgroundColor: '#13795b', borderBottomRightRadius: 4 },
-  messageBubbleTheirs: { backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#d9dfe3', borderBottomLeftRadius: 4 },
+  messageBubbleMine: { backgroundColor: '#146A5A', borderBottomRightRadius: 4 },
+  messageBubbleTheirs: { backgroundColor: '#FFFAF1', borderWidth: 1, borderColor: '#E2C9C5', borderBottomLeftRadius: 4 },
   messageBubbleSelected: { borderWidth: 3, borderColor: '#f0b429', transform: [{ scale: 0.98 }] },
   messageSelectionToolbar: { minHeight: 52, borderBottomWidth: 1, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   messageSelectionAction: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
@@ -3514,13 +3572,13 @@ const styles = StyleSheet.create({
   forwardModalHeader: { minHeight: 66, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center' },
   forwardModalTitle: { fontSize: 18, fontWeight: '800' },
   forwardModalSubtitle: { fontSize: 11, marginTop: 2 },
-  forwardTargetList: { borderTopWidth: 1, borderTopColor: '#d9dfe3' },
+  forwardTargetList: { borderTopWidth: 1, borderTopColor: '#E2C9C5' },
   forwardTarget: { minHeight: 62, paddingHorizontal: 14, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   forwardTargetName: { flex: 1, fontSize: 14, fontWeight: '700' },
   forwardEmpty: { padding: 24, textAlign: 'center', fontSize: 13 },
   forwardedLabel: { fontSize: 10, fontStyle: 'italic', fontWeight: '700', marginBottom: 3 },
-  messageSender: { color: '#13795b', fontSize: 11, fontWeight: '800', marginBottom: 4 },
-  messageText: { color: '#25323b', fontSize: 15, lineHeight: 21 },
+  messageSender: { color: '#146A5A', fontSize: 11, fontWeight: '800', marginBottom: 4 },
+  messageText: { color: '#2C1820', fontSize: 15, lineHeight: 21 },
   messageTextMine: { color: '#ffffff' },
   messageMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 4 },
   messageTime: { color: '#7b8791', fontSize: 9, textAlign: 'right' },
@@ -3531,59 +3589,59 @@ const styles = StyleSheet.create({
   attachmentCard: { minWidth: 210, maxWidth: 300, borderWidth: 1, borderColor: '#cfe0d9', borderRadius: 9, backgroundColor: '#f4faf7', paddingHorizontal: 10, paddingVertical: 9, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 9 },
   attachmentCardMine: { borderColor: '#62a991', backgroundColor: '#0f6b50' },
   attachmentIdentity: { flex: 1, minWidth: 0 },
-  attachmentName: { color: '#25323b', fontSize: 12, fontWeight: '700' },
+  attachmentName: { color: '#2C1820', fontSize: 12, fontWeight: '700' },
   attachmentNameMine: { color: '#ffffff' },
   attachmentSize: { color: '#71808a', fontSize: 9, marginTop: 3 },
   attachmentSizeMine: { color: '#cce8dd' },
   voiceMessageCard: { minWidth: 235, maxWidth: 310, borderWidth: 1, borderColor: '#cfe0d9', borderRadius: 12, backgroundColor: '#f4faf7', paddingHorizontal: 10, paddingVertical: 9, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 9 },
   voiceMessageCardMine: { borderColor: '#62a991', backgroundColor: '#0f6b50' },
-  voicePlayButton: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: '#9bcbb7', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
-  voicePlayButtonMine: { borderColor: '#8dc8b4', backgroundColor: '#13795b' },
+  voicePlayButton: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: '#9bcbb7', backgroundColor: '#FFFAF1', alignItems: 'center', justifyContent: 'center' },
+  voicePlayButtonMine: { borderColor: '#8dc8b4', backgroundColor: '#146A5A' },
   voiceMessageIdentity: { flex: 1, minWidth: 0 },
   voiceWaveform: { height: 25, flexDirection: 'row', alignItems: 'center', gap: 3 },
   voiceWaveBar: { width: 3, borderRadius: 2, backgroundColor: '#5ba98d' },
   voiceWaveBarMine: { backgroundColor: '#bde5d6' },
   voiceDuration: { color: '#61717c', fontSize: 9, marginTop: 2 },
   voiceDurationMine: { color: '#cce8dd' },
-  chatRefresh: { minHeight: 32, paddingHorizontal: 16, backgroundColor: '#eef1f3', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
-  chatComposerArea: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#ffffff', paddingBottom: Platform.OS === 'android' ? 34 : 0 },
-  composer: { minHeight: 66, borderTopWidth: 1, borderTopColor: '#d5dce1', backgroundColor: '#ffffff', paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'flex-end', gap: 9 },
-  composerInput: { flex: 1, maxHeight: 110, minHeight: 46, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 22, color: '#182129', fontSize: 15, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10 },
+  chatRefresh: { minHeight: 32, paddingHorizontal: 16, backgroundColor: '#FDF6E8', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
+  chatComposerArea: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#FFFAF1', paddingBottom: Platform.OS === 'android' ? 34 : 0 },
+  composer: { minHeight: 66, borderTopWidth: 1, borderTopColor: '#E2C9C5', backgroundColor: '#FFFAF1', paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'flex-end', gap: 9 },
+  composerInput: { flex: 1, maxHeight: 110, minHeight: 46, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 22, color: '#2C1820', fontSize: 15, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10 },
   recordingStatus: { flex: 1, minHeight: 46, borderWidth: 1, borderColor: '#efc4c0', borderRadius: 22, backgroundColor: '#fff5f4', paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', gap: 10 },
   recordingDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#c73c33' },
   recordingTitle: { color: '#7f2620', fontSize: 13, fontWeight: '700' },
   recordingHint: { color: '#9c5b56', fontSize: 9, marginTop: 2 },
   attachButton: { width: 42, height: 46, borderRadius: 21, borderWidth: 1, borderColor: '#b8ddcd', backgroundColor: '#eef8f4', alignItems: 'center', justifyContent: 'center' },
-  sendButton: { width: 46, height: 46, borderRadius: 23, backgroundColor: '#13795b', alignItems: 'center', justifyContent: 'center' },
+  sendButton: { width: 46, height: 46, borderRadius: 23, backgroundColor: '#146A5A', alignItems: 'center', justifyContent: 'center' },
   recordingStopButton: { backgroundColor: '#b83229' },
   formPage: { paddingHorizontal: 18, paddingTop: 24, paddingBottom: 44 },
   formInner: { width: '100%', maxWidth: 620, alignSelf: 'center' },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 24 },
-  sectionLabel: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#dce1e5', paddingBottom: 9, marginTop: 8, marginBottom: 17 },
-  sectionLabelText: { color: '#27343e', fontSize: 14, fontWeight: '700', letterSpacing: 0 },
+  sectionLabel: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#E2C9C5', paddingBottom: 9, marginTop: 8, marginBottom: 17 },
+  sectionLabelText: { color: '#681A33', fontSize: 14, fontWeight: '700', letterSpacing: 0 },
   twoColumnRow: { flexDirection: Platform.OS === 'web' ? 'row' : 'column', gap: Platform.OS === 'web' ? 12 : 0 },
   column: { flex: 1, minWidth: 0 },
-  segmentedControl: { height: 44, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#e9edf0', padding: 3, flexDirection: 'row', marginBottom: 18 },
+  segmentedControl: { height: 44, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#F3E7DD', padding: 3, flexDirection: 'row', marginBottom: 18 },
   segment: { flex: 1, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
-  segmentSelected: { backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#cbd2d8' },
+  segmentSelected: { backgroundColor: '#FFFAF1', borderWidth: 1, borderColor: '#E2C9C5' },
   segmentText: { color: '#68737d', fontSize: 13, fontWeight: '600', letterSpacing: 0 },
-  segmentTextSelected: { color: '#13795b' },
+  segmentTextSelected: { color: '#146A5A' },
   departmentLoader: { marginVertical: 18 },
   departmentGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginBottom: 20 },
-  departmentOption: { width: '48%', minHeight: 46, borderWidth: 1, borderColor: '#cbd2d8', borderRadius: 7, backgroundColor: '#ffffff', paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 9 },
-  departmentOptionSelected: { borderColor: '#13795b', backgroundColor: '#eef8f4' },
+  departmentOption: { width: '48%', minHeight: 46, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FFFAF1', paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  departmentOptionSelected: { borderColor: '#146A5A', backgroundColor: '#eef8f4' },
   checkbox: { width: 20, height: 20, borderWidth: 1, borderColor: '#aab3ba', borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
-  checkboxSelected: { borderColor: '#13795b', backgroundColor: '#13795b' },
+  checkboxSelected: { borderColor: '#146A5A', backgroundColor: '#146A5A' },
   departmentText: { flex: 1, color: '#3c4852', fontSize: 13, fontWeight: '500', letterSpacing: 0 },
   departmentTextSelected: { color: '#095b40', fontWeight: '700' },
-  readOnlyValue: { minHeight: 44, borderWidth: 1, borderColor: '#d5dce1', borderRadius: 7, backgroundColor: '#f4f6f8', justifyContent: 'center', paddingHorizontal: 13, marginBottom: 18 },
+  readOnlyValue: { minHeight: 44, borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 7, backgroundColor: '#FDF6E8', justifyContent: 'center', paddingHorizontal: 13, marginBottom: 18 },
   readOnlyValueText: { color: '#4c5963', fontSize: 13, fontWeight: '600' },
-  passwordShortcut: { borderWidth: 1, borderColor: '#d8dee3', borderRadius: 8, backgroundColor: '#ffffff', padding: 14, flexDirection: Platform.OS === 'web' ? 'row' : 'column', alignItems: Platform.OS === 'web' ? 'center' : 'stretch', gap: 12, marginTop: 4, marginBottom: 16 },
-  passwordShortcutTitle: { color: '#27343e', fontSize: 14, fontWeight: '700' },
-  passwordShortcutText: { color: '#69737d', fontSize: 12, marginTop: 4 },
+  passwordShortcut: { borderWidth: 1, borderColor: '#E2C9C5', borderRadius: 8, backgroundColor: '#FFFAF1', padding: 14, flexDirection: Platform.OS === 'web' ? 'row' : 'column', alignItems: Platform.OS === 'web' ? 'center' : 'stretch', gap: 12, marginTop: 4, marginBottom: 16 },
+  passwordShortcutTitle: { color: '#681A33', fontSize: 14, fontWeight: '700' },
+  passwordShortcutText: { color: '#6E5058', fontSize: 12, marginTop: 4 },
   secondaryButton: { minHeight: 40, borderWidth: 1, borderColor: '#9bcbb7', borderRadius: 7, backgroundColor: '#eef8f4', paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  secondaryButtonText: { color: '#13795b', fontSize: 12, fontWeight: '700' },
+  secondaryButtonText: { color: '#146A5A', fontSize: 12, fontWeight: '700' },
   passwordForm: { width: '100%', maxWidth: 500, alignSelf: 'center' },
-  passwordHint: { color: '#69737d', fontSize: 12, lineHeight: 18, marginTop: -4, marginBottom: 16 },
+  passwordHint: { color: '#6E5058', fontSize: 12, lineHeight: 18, marginTop: -4, marginBottom: 16 },
   footerActions: { marginTop: 8 },
 });

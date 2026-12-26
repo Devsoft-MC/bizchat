@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Chatto",
+    "name": "Nexochat",
     "slug": "bizchat-mobile",
     "version": "1.6.6",
     "orientation": "portrait",
@@ -12,8 +12,8 @@
       "bundleIdentifier": "com.devsoftmc.bizchat",
       "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
-        "NSCameraUsageDescription": "Allow Chatto to use the camera for video calls.",
-        "NSMicrophoneUsageDescription": "Allow Chatto to use the microphone for calls and voice messages.",
+        "NSCameraUsageDescription": "Allow Nexochat to use the camera for video calls.",
+        "NSMicrophoneUsageDescription": "Allow Nexochat to use the microphone for calls and voice messages.",
         "UIBackgroundModes": [
           "remote-notification"
         ]
@@ -32,7 +32,7 @@
         "android.permission.USE_FULL_SCREEN_INTENT"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#0A84FF",
+        "backgroundColor": "#FDF6E8",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -75,7 +75,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Allow Chatto to record voice messages.",
+          "microphonePermission": "Allow Nexochat to record voice messages.",
           "recordAudioAndroid": true,
           "enableBackgroundRecording": false,
           "enableBackgroundPlayback": false

@@ -89,7 +89,7 @@ class IncomingCallMessagingService : ExpoFirebaseMessagingService() {
       "Incoming calls",
       NotificationManager.IMPORTANCE_HIGH
     ).apply {
-      description = "Rings and opens Chatto for incoming audio and video calls"
+      description = "Rings and opens Nexochat for incoming audio and video calls"
       lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
       enableLights(true)
       lightColor = Color.WHITE

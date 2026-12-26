@@ -1,0 +1,140 @@
+import { z } from 'zod';
+import { asyncHandler } from '../lib/async-handler.js';
+import { AppError, notFound } from '../lib/errors.js';
+import { validate } from '../middleware/validate.js';
+
+const destinationParams = z.object({ destinationId: z.string().uuid() });
+const caption = z.string().trim().max(2200);
+const version = z.number().int().positive().max(2147483646);
+const createInput = z.object({ postId: z.string().uuid(), accountId: z.string().uuid(), caption });
+const actionInput = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('edit'), version, caption }),
+  z.object({ action: z.literal('submit'), version }),
+  z.object({ action: z.literal('approve'), version }),
+  z.object({ action: z.literal('request_changes'), version, note: z.string().trim().min(1).max(1000) }),
+  z.object({ action: z.literal('schedule'), version, scheduledAt: z.iso.datetime({ offset: true })
+    .refine((value) => Date.parse(value) > Date.now(), 'Choose a future posting time') }),
+  z.object({ action: z.literal('cancel_schedule'), version }),
+  z.object({ action: z.literal('publish_manually'), version, liveUrl: z.string().trim().max(2048).url().refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }, 'Enter a public HTTPS post link') }),
+]);
+
+const actions = {
+  edit: { role: 'editor', statuses: ['draft', 'changes_requested'], changes: 'caption = $8' },
+  submit: { role: 'editor', statuses: ['draft', 'changes_requested'], changes: "status = 'in_review', reviewed_by = NULL, review_note = NULL" },
+  approve: { role: 'approver', statuses: ['in_review'], changes: "status = 'approved', reviewed_by = $3" },
+  request_changes: { role: 'approver', statuses: ['in_review'], changes: "status = 'changes_requested', reviewed_by = $3, review_note = $8" },
+  schedule: { role: 'publisher', statuses: ['approved'], changes: 'scheduled_at = $8::timestamptz', condition: '$8::timestamptz > clock_timestamp()' },
+  cancel_schedule: { role: 'publisher', statuses: ['approved'], changes: 'scheduled_at = NULL', condition: 'd.scheduled_at IS NOT NULL' },
+  publish_manually: { role: 'publisher', statuses: ['approved'], changes: "status = 'published_manually', published_by = $3, published_at = now(), live_url = $8" },
+};
+
+const permission = `($4::boolean OR EXISTS (
+  SELECT 1 FROM studio_social_account_roles r
+  WHERE r.company_id = d.company_id AND r.account_id = d.account_id AND r.user_id = $3 AND r.role = $5
+))`;
+const canRead = `($3::boolean OR EXISTS (
+  SELECT 1 FROM studio_social_account_roles r
+  WHERE r.company_id = d.company_id AND r.account_id = d.account_id AND r.user_id = $2
+    AND (r.role = 'editor'
+      OR (r.role = 'approver' AND d.status <> 'draft')
+      OR (r.role = 'publisher' AND d.status IN ('approved', 'published_manually')))
+))`;
+
+function requireEnabledStudio(request, _response, next) {
+  if (!request.studio.enabled || !['company_admin', 'user'].includes(request.studio.role)) {
+    return next(new AppError(403, 'forbidden', 'This action requires access to an enabled Studio'));
+  }
+  next();
+}
+
+export function addStudioPostDestinationRoutes(router, db) {
+  router.use('/post-destinations', requireEnabledStudio, (_request, response, next) => {
+    response.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  router.get('/post-destinations', asyncHandler(async (request, response) => {
+    const { rows } = await db.query(
+      `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url,
+              d.scheduled_at, d.published_at,
+              a.platform, a.display_name, a.handle, p.media_name, p.media_type
+       FROM studio_post_destinations d
+       JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
+       JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
+       WHERE d.company_id = $1 AND ${canRead}
+       ORDER BY d.updated_at DESC, d.id DESC`,
+      [request.studio.id, request.auth.sub, request.studio.role === 'company_admin']
+    );
+    response.json({ destinations: rows });
+  }));
+
+  router.post('/post-destinations', validate(createInput), asyncHandler(async (request, response) => {
+    const { postId, accountId, caption: copy } = request.body;
+    const { rows } = await db.query(
+      `WITH target AS (
+         SELECT a.id FROM studio_social_accounts a
+         WHERE a.company_id = $1 AND a.id = $2 AND ($4::boolean OR EXISTS (
+           SELECT 1 FROM studio_social_account_roles r
+           WHERE r.company_id = a.company_id AND r.account_id = a.id AND r.user_id = $3 AND r.role = 'editor'
+         ))
+       ), source AS (
+         UPDATE studio_posts p SET destination_mode = true
+         FROM target t
+         WHERE p.company_id = $1 AND p.id = $5 AND (p.created_by = $3 OR $4::boolean)
+           AND p.status = 'draft'
+         RETURNING p.company_id, p.id, t.id AS account_id
+       ), inserted AS (
+         INSERT INTO studio_post_destinations (company_id, post_id, account_id, caption)
+         SELECT company_id, id, account_id, $6 FROM source
+         ON CONFLICT (company_id, post_id, account_id) DO NOTHING
+         RETURNING id
+       )
+       SELECT (SELECT id FROM inserted) AS id, EXISTS (SELECT 1 FROM source) AS eligible`,
+      [request.studio.id, accountId, request.auth.sub, request.studio.role === 'company_admin', postId, copy]
+    );
+    if (!rows[0].eligible) throw notFound('Draft or editable destination account not found');
+    if (!rows[0].id) throw new AppError(409, 'destination_exists', 'This draft already has a version for that account');
+    response.status(201).json({ id: rows[0].id });
+  }));
+
+  router.get('/post-destinations/:destinationId/media', validate(destinationParams, 'params'), asyncHandler(async (request, response) => {
+    const { rows: [post] } = await db.query(
+      `SELECT p.media, p.media_type
+       FROM studio_post_destinations d
+       JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
+       WHERE d.company_id = $1 AND d.id = $4 AND ${canRead}`,
+      [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', request.params.destinationId]
+    );
+    if (!post) throw notFound('Destination media not found');
+    response.type(post.media_type).send(post.media);
+  }));
+
+  router.patch('/post-destinations/:destinationId', validate(destinationParams, 'params'), validate(actionInput), asyncHandler(async (request, response) => {
+    const { action, version: currentVersion, caption: copy, note, liveUrl, scheduledAt } = request.body;
+    const config = actions[action];
+    const target = [request.studio.id, request.params.destinationId, request.auth.sub, request.studio.role === 'company_admin', config.role];
+    const values = [...target, currentVersion, config.statuses];
+    const value = copy ?? note ?? liveUrl ?? scheduledAt;
+    if (value !== undefined) values.push(value);
+    const { rows: [destination] } = await db.query(
+      `UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
+       WHERE d.company_id = $1 AND d.id = $2 AND ${permission} AND d.version = $6 AND d.status = ANY($7::text[])
+         AND ${config.condition ?? 'TRUE'}
+       RETURNING d.id`,
+      values
+    );
+    if (destination) return response.json(destination);
+    const { rows } = await db.query(
+      `SELECT d.id FROM studio_post_destinations d WHERE d.company_id = $1 AND d.id = $2 AND ${permission}`, target
+    );
+    if (!rows.length) throw notFound('Destination or account permission not found');
+    throw new AppError(409, 'studio_destination_state', 'This destination changed. Refresh and try again.');
+  }));
+}

@@ -6,6 +6,7 @@ const mobileNumber = process.env.BIZCHAT_ADMIN_MOBILE || '9995764088';
 const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
 const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
+const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1';
 const mockGroup = process.env.BIZCHAT_VISUAL_GROUP === '1';
 const mockPeople = process.env.BIZCHAT_VISUAL_PEOPLE === '1';
 const mockWorkspace = process.env.BIZCHAT_VISUAL_WORKSPACE === '1';
@@ -17,7 +18,7 @@ const mockIncomingCall = process.env.BIZCHAT_VISUAL_INCOMING_CALL === '1';
 const mockVoice = process.env.BIZCHAT_VISUAL_VOICE === '1';
 const mockChatOffline = process.env.BIZCHAT_VISUAL_CHAT_OFFLINE === '1';
 const mockChat = process.env.BIZCHAT_VISUAL_CHAT === '1' || mockChatOffline || mockVoice;
-const mockAuthenticated = mockAdmin || mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall;
+const mockAuthenticated = mockStudio || mockAdmin || mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall;
 const webUrl = process.env.BIZCHAT_WEB_URL || 'http://localhost:8081';
 const voiceFixture = mockVoice ? await readFile(new URL('../assets/sounds/incoming-ring.wav', import.meta.url)) : null;
 
@@ -27,7 +28,8 @@ const browser = await chromium.launch({
 });
 
 try {
-  const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || 390), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || 390), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1,
+    ...(mockStudio && { timezoneId: 'UTC', serviceWorkers: 'block' }) });
   const browserErrors = [];
   page.on('console', (message) => {
     const expectedMockRealtimeFailure = mockAuthenticated && message.text().includes('WebSocket connection');
@@ -41,6 +43,11 @@ try {
     const colleague = { ...user, id: '40000000-0000-0000-0000-000000000000', first_name: 'Arun', last_name: 'Kumar', job_title: 'Coordinator', is_online: !mockChatOffline, last_seen_at: mockChatOffline ? '2026-07-03T08:00:00.000Z' : null };
     let groupCreated = false;
     let createdMeeting = null;
+    const studioAccount = { id: 'test-account', platform: 'instagram', display_name: 'Studio test', handle: 'studio.test',
+      grants: [{ userId: user.id, role: 'publisher' }] };
+    const studioDestination = { ...studioAccount, id: 'test-destination', account_id: studioAccount.id, caption: 'Preview caption',
+      status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
+    if (mockStudio) await page.routeWebSocket('**/*', (socket) => socket.close());
     await page.addInitScript(({ tokenKey, companyKey, companyValue }) => {
       window.localStorage.setItem(tokenKey, 'visual-check-token');
       window.localStorage.setItem(companyKey, JSON.stringify(companyValue));
@@ -48,6 +55,30 @@ try {
     await page.route('**/api/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
       const method = route.request().method();
+      if (mockStudio && path.startsWith('/api/studio')) {
+        const data = {
+          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: [], canManageMembers: false,
+            canManageCompanies: false, translationProviders: null, translationLanguages: {} },
+          '/api/studio/social-accounts': { accounts: [studioAccount] },
+          '/api/studio/members': { members: [] },
+          '/api/studio/post-destinations': { destinations: [studioDestination] },
+        };
+        if (method === 'PATCH' && path === '/api/studio/post-destinations/test-destination') {
+          const { action, version, scheduledAt, liveUrl } = route.request().postDataJSON();
+          if (version !== studioDestination.version) throw new Error('Unexpected destination version');
+          if (action === 'schedule') studioDestination.scheduled_at = scheduledAt;
+          else if (action === 'cancel_schedule') studioDestination.scheduled_at = null;
+          else if (action === 'publish_manually') Object.assign(studioDestination, {
+            status: 'published_manually', live_url: liveUrl, published_at: new Date().toISOString(),
+          });
+          else throw new Error(`Unexpected Studio action ${action}`);
+          studioDestination.version += 1;
+          await route.fulfill({ json: { id: studioDestination.id } });
+          return;
+        }
+        await route.fulfill({ json: data[path] ?? {} });
+        return;
+      }
       if (mockVoice && path.endsWith('/attachments/85000000-0000-0000-0000-000000000000') && method === 'GET') {
         if (route.request().headers().authorization !== 'Bearer visual-check-token') throw new Error('Voice message request is missing authentication');
         await route.fulfill({ status: 200, contentType: 'audio/wav', body: voiceFixture });
@@ -56,7 +87,7 @@ try {
       if (mockGroup && path.endsWith('/conversations/groups') && method === 'POST') groupCreated = true;
       const group = { id: '50000000-0000-0000-0000-000000000000', group_id: '60000000-0000-0000-0000-000000000000', conversation_type: 'group', title: 'Operations', group_name: 'Operations', group_description: 'Daily coordination', member_count: 3, created_at: new Date().toISOString(), last_message_at: null };
       const body = path.endsWith('/auth/me')
-        ? { user: (mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall) ? user : admin }
+        ? { user: (mockStudio || mockGroup || mockChat || mockPeople || mockWorkspace || mockCalendar || mockCalls || mockInbox || mockSettings || mockIncomingCall) ? user : admin }
         : path.endsWith('/companies/current')
           ? { company }
           : path.endsWith('/users/directory')
@@ -119,7 +150,32 @@ try {
   }
 
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
-  if (mockIncomingCall) {
+  if (mockStudio) {
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    page.setDefaultTimeout(10_000);
+    await button('Settings').click();
+    await button('Social Media Studio').click();
+    await button('Ready to publish').click();
+    await button('Schedule manual posting').click();
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 16).replace('T', ' ');
+    await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)').fill(tomorrow);
+    await button('Save').click();
+    await page.getByText('No destinations in this view.').waitFor();
+    await button('Content calendar').click();
+    await page.getByText('Posting times in Asia/Riyadh').waitFor();
+    await button('Reschedule').waitFor();
+    await button('Cancel schedule').click();
+    await page.getByText('No destinations in this view.').waitFor();
+    await button('Ready to publish').click();
+    await button('Record manual publication').click();
+    await page.getByLabel('Live post URL').fill('https://example.com/studio-post');
+    await button('Save').click();
+    await page.getByText('No destinations in this view.').waitFor();
+    await button('Publication history').click();
+    await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
+    if (browserErrors.length) throw new Error(browserErrors.join('\n'));
+    console.log('Studio scheduling, cancellation and publication history passed.');
+  } else if (mockIncomingCall) {
     await page.getByText('Incoming Voice Call', { exact: true }).waitFor();
     await page.getByText('Sri Vallavan Finance', { exact: true }).waitFor();
     await page.getByText('Marcus Reeves', { exact: true }).waitFor();
@@ -253,7 +309,7 @@ try {
     await page.getByLabel('Mobile number').waitFor();
   }
   if (previewCompanyName) {
-    await page.getByText('Chatto workspace', { exact: true }).waitFor();
+    await page.getByText('Nexochat workspace', { exact: true }).waitFor();
   }
   if (!mockAuthenticated) {
     if (await page.getByText('Admin sign in', { exact: true }).count()) throw new Error('Legacy Admin sign in heading is still visible');

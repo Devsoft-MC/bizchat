@@ -28,10 +28,10 @@ export type ThemePalette = {
 
 export const themePalettes: Record<Exclude<ThemeId, 'system'>, ThemePalette> = {
   midnight: {
-    id: 'midnight', name: 'Midnight Blue', description: 'Focused and professional',
-    header: '#0D1B2A', headerRaised: '#172B3F', accent: '#1E90FF', accentPressed: '#0876D1',
-    page: '#F3F7FB', surface: '#FFFFFF', surfaceAlt: '#EAF3FC', border: '#CFDCE8',
-    text: '#142536', muted: '#63768A', onAccent: '#FFFFFF', headerText: '#FFFFFF', headerMuted: '#B8CCE0', avatar: '#DDEEFF',
+    id: 'midnight', name: 'Cream & Burgundy', description: 'Warm cream, burgundy headings, and teal accents',
+    header: '#FDF6E8', headerRaised: '#F3E7DD', accent: '#146A5A', accentPressed: '#105346',
+    page: '#FDF6E8', surface: '#FFFAF1', surfaceAlt: '#F3E7DD', border: '#E2C9C5',
+    text: '#2C1820', muted: '#6E5058', onAccent: '#FFFAF1', headerText: '#681A33', headerMuted: '#6E5058', avatar: '#E9D7D9',
   },
   dark: {
     id: 'dark', name: 'Dark mode', description: 'Comfortable in low light',

@@ -1,0 +1,147 @@
+import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { z } from 'zod';
+import { asyncHandler } from '../lib/async-handler.js';
+import { AppError, notFound } from '../lib/errors.js';
+import { compareStudioTranslations, studioLanguages, studioTranslationProviders } from '../lib/studio-translation.js';
+import { authenticate } from '../middleware/auth.js';
+import { validate } from '../middleware/validate.js';
+import { addStudioPostRoutes } from './studio-posts.js';
+import { addStudioAudioRoutes } from './studio-audio.js';
+import { addStudioSocialAccountRoutes } from './studio-social-accounts.js';
+import { addStudioPostDestinationRoutes } from './studio-post-destinations.js';
+
+const enabledSetting = "(c.settings->'studioEnabled' IS NOT DISTINCT FROM 'true'::jsonb)";
+const companyParams = z.object({ companyId: z.string().uuid() });
+const memberParams = z.object({ userId: z.string().uuid() });
+const enabledInput = z.object({ enabled: z.boolean() });
+const rolesInput = z.object({
+  role: z.enum(['editor', 'approver']),
+  granted: z.boolean()
+});
+const translationInput = z.object({
+  caption: z.string().trim().min(1).max(4000),
+  targetLanguage: z.enum(Object.keys(studioLanguages)).default('en')
+});
+
+function canTranslate({ enabled, role, roles }) {
+  return enabled && (role === 'company_admin' || roles.some((item) => item === 'editor' || item === 'approver'));
+}
+
+export function createStudioRouter(db) {
+  const router = Router();
+  router.use(authenticate);
+  router.use(asyncHandler(async (request, _response, next) => {
+    const { sub, companyId } = request.auth;
+    const result = await db.query(
+      `SELECT c.id, c.name, c.timezone, ${enabledSetting} AS enabled, u.role, u.studio_roles AS roles
+       FROM users u JOIN companies c ON c.id = u.company_id
+       WHERE u.id = $1 AND u.company_id = $2 AND u.status = 'active' AND c.status = 'active'`,
+      [sub, companyId]
+    );
+    if (!result.rows[0]) throw new AppError(403, 'account_inactive', 'The user or organisation is inactive');
+    request.studio = result.rows[0];
+    next();
+  }));
+
+  function requireRole(role) {
+    return (request, _response, next) => {
+      if (request.studio.role !== role) return next(new AppError(403, 'forbidden', 'You do not have permission to perform this action'));
+      if (role === 'company_admin' && !request.studio.enabled) {
+        return next(new AppError(403, 'studio_disabled', 'Social Media Studio is disabled for this organisation'));
+      }
+      next();
+    };
+  }
+
+  router.get('/', (request, response) => {
+    const { id, name, timezone, enabled, role, roles } = request.studio;
+    response.json({
+      company: { id, name, timezone, enabled },
+      userId: request.auth.sub,
+      roles: enabled ? roles : [],
+      canManageCompanies: role === 'super_admin',
+      canManageMembers: enabled && role === 'company_admin',
+      translationLanguages: studioLanguages,
+      translationProviders: canTranslate(request.studio) ? studioTranslationProviders : null
+    });
+  });
+
+  addStudioPostRoutes(router, db);
+  addStudioAudioRoutes(router, db, canTranslate);
+  addStudioSocialAccountRoutes(router, db, requireRole('company_admin'));
+  addStudioPostDestinationRoutes(router, db);
+
+  router.get('/companies', requireRole('super_admin'), asyncHandler(async (_request, response) => {
+    const result = await db.query(
+      `SELECT c.id, c.name, c.slug, ${enabledSetting} AS enabled
+       FROM companies c WHERE c.status = 'active' ORDER BY c.name, c.slug`
+    );
+    response.json({ companies: result.rows });
+  }));
+
+  const translationLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    keyGenerator: (request) => request.studio.id,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: { code: 'translation_rate_limit', message: 'This organisation has reached its translation limit. Try again in a minute.' } }
+  });
+
+  router.post('/translation-preview', (request, _response, next) => {
+    if (!canTranslate(request.studio)) {
+      return next(new AppError(403, 'forbidden', 'Studio translation requires an enabled organisation and Studio access'));
+    }
+    next();
+  }, validate(translationInput), translationLimit, asyncHandler(async (request, response) => {
+    if (!Object.values(studioTranslationProviders).some(Boolean)) {
+      throw new AppError(503, 'translation_unconfigured', 'Studio translation providers are not configured');
+    }
+    response.setHeader('Cache-Control', 'no-store');
+    response.json({ results: await compareStudioTranslations(request.body.caption, request.body.targetLanguage) });
+  }));
+
+  router.patch('/companies/:companyId', requireRole('super_admin'), validate(companyParams, 'params'), validate(enabledInput), asyncHandler(async (request, response) => {
+    const result = await db.query(
+      `UPDATE companies c SET settings = settings || jsonb_build_object('studioEnabled', $2::boolean), updated_at = now()
+       WHERE c.id = $1 AND c.status = 'active'
+       RETURNING c.id, c.name, c.slug, ${enabledSetting} AS enabled`,
+      [request.params.companyId, request.body.enabled]
+    );
+    if (!result.rows[0]) throw notFound('Active organisation not found');
+    response.json({ company: result.rows[0] });
+  }));
+
+  router.get('/members', requireRole('company_admin'), asyncHandler(async (request, response) => {
+    const result = await db.query(
+      `SELECT id, first_name, last_name, username, mobile_number, studio_roles AS roles
+       FROM users WHERE company_id = $1 AND status = 'active' AND role IN ('user', 'company_admin')
+       ORDER BY first_name, last_name, id`,
+      [request.studio.id]
+    );
+    response.json({ members: result.rows });
+  }));
+
+  router.put('/members/:userId', requireRole('company_admin'), validate(memberParams, 'params'), validate(rolesInput), asyncHandler(async (request, response) => {
+    const result = await db.query(
+      `WITH company AS (
+         SELECT c.id FROM companies c
+         WHERE c.id = $1 AND c.status = 'active' AND ${enabledSetting}
+         FOR UPDATE
+       )
+       UPDATE users u SET studio_roles = CASE WHEN $4::boolean
+         THEN array_append(array_remove(u.studio_roles, $3::text), $3::text)
+         ELSE array_remove(u.studio_roles, $3::text)
+       END, updated_at = now()
+       FROM company WHERE u.company_id = company.id AND u.id = $2
+         AND u.status = 'active' AND u.role IN ('user', 'company_admin')
+       RETURNING u.id, u.first_name, u.last_name, u.username, u.mobile_number, u.studio_roles AS roles`,
+      [request.studio.id, request.params.userId, request.body.role, request.body.granted]
+    );
+    if (!result.rows[0]) throw notFound('Active Studio member not found');
+    response.json({ member: result.rows[0] });
+  }));
+
+  return router;
+}

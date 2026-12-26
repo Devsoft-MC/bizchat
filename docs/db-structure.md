@@ -1,4 +1,4 @@
-# DevChat Database Structure
+# Nexochat Database Structure
 
 ## 1. Design Principles
 - Primary focus on one business organization first

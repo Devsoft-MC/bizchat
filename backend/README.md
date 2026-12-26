@@ -1,6 +1,6 @@
-# DevChat Backend
+# Nexochat Backend
 
-Express API for DevChat, backed by PostgreSQL. Existing `bizchat` process, database, path, and environment identifiers are retained for production compatibility.
+Express API for Nexochat, backed by PostgreSQL. Existing `bizchat` process, database, path, and environment identifiers are retained for production compatibility.
 
 ## Run Locally
 
@@ -88,7 +88,7 @@ Apply `database/migrations/003_livekit_calls.sql`, then configure `LIVEKIT_URL`,
 
 Production must route the public Socket.IO path to this Node process and provide a TLS-enabled LiveKit endpoint reachable by mobile devices. CallKit/PushKit-style background call presentation is intentionally deferred.
 
-The VPS deployment templates use the existing `api.sahiproducts.com` certificate for LiveKit WebSockets at `/rtc`, while LiveKit media uses TCP `7881` and UDP `7882`. Install `livekit-server`, copy `deploy/livekit.yaml.example` to `/etc/livekit.yaml`, install `deploy/livekit.service`, open those two media ports in both the host and provider firewalls, and keep the generated API key/secret synchronized with the private DevChat `.env`.
+The VPS deployment templates use the existing `api.sahiproducts.com` certificate for LiveKit WebSockets at `/rtc`, while LiveKit media uses TCP `7881` and UDP `7882`. Install `livekit-server`, copy `deploy/livekit.yaml.example` to `/etc/livekit.yaml`, install `deploy/livekit.service`, open those two media ports in both the host and provider firewalls, and keep the generated API key/secret synchronized with the private Nexochat `.env`.
 
 ## Create iCON Systems Locally
 
@@ -102,3 +102,15 @@ The command creates a strong temporary password and prints it once. Change it af
 
 All protected routes require `Authorization: Bearer <token>`. Company scoping is
 taken from the signed JWT and is never accepted from client request data.
+
+## Studio workflow verification
+
+Apply migrations 007 through 011 before deploying the Studio backend to an existing database.
+Approved destinations can be scheduled, rescheduled, or removed from the agenda by an authorized
+publisher. Scheduling sets a planned manual posting time. The publisher posts on the platform
+and records the live HTTPS link in Studio.
+
+To include the Studio integration test, point the PostgreSQL `PGHOST`, `PGPORT`, and `PGUSER`
+settings at a disposable database cluster, then run `STUDIO_TEST_DATABASE=studio_test npm test`
+from `backend/`. Use a database with the current schema already installed. The test rolls back
+its fixtures and mocks the transcription provider.

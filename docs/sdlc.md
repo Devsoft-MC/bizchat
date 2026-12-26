@@ -1,4 +1,4 @@
-# DevChat SDLC Plan
+# Nexochat SDLC Plan
 
 ## 1. Goal
 Create a reliable, scalable business communication platform for internal collaboration within one organization first, with clear ownership, quality gates, and phased delivery.
