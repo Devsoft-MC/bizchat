@@ -16,3 +16,5 @@ backend/uploads/
 mobile/node_modules/
 mobile/.expo/
 mobile/.env
+.vercel
+.env*.local
