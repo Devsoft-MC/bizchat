@@ -66,15 +66,9 @@ try {
   await page.getByText('Demo Instagram · Approved', { exact: true }).waitFor();
   await button('Publish').click();
   await button('Open publication for editor-preview-sample.png').filter({ hasText: suffix }).click();
-  await button('Schedule 2 destinations').click();
-  const planned = new Date(Date.now() + 1_800_000);
-  const localInput = new Date(planned.getTime() - planned.getTimezoneOffset() * 60_000).toISOString().slice(0, 16).replace('T', ' ');
-  await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)', { exact: true }).fill(localInput);
-  await button('Confirm schedule').click();
-  await button('Scheduled').click();
-  await button('Open publication for editor-preview-sample.png').filter({ hasText: suffix }).waitFor();
+  if (await button('Post now').count() !== 2) throw new Error('Expected a manual posting action for each approved destination');
   if (errors.length) throw new Error(errors.join('\n'));
-  console.log('Editor, grouped review, batch approval, and shared scheduling verified against the local demo API.');
+  console.log('Editor, grouped review, batch approval, and manual publishing actions verified against the local demo API.');
 } finally {
   await browser.close();
 }

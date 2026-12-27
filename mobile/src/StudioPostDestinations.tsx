@@ -40,6 +40,23 @@ function readPostingTime(input: string) {
   return date.toISOString();
 }
 
+function PostingTimeInput({ value, onChange, disabled }: {
+  value: string; onChange: (value: string) => void; disabled: boolean;
+}) {
+  const { theme } = useTheme();
+  const style = { backgroundColor: theme.page, borderColor: theme.border, color: theme.text };
+  return <View style={styles.section}>
+    <Text style={{ color: theme.text }}>Posting date and time</Text>
+    <Text style={{ color: theme.muted }}>Device time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone})</Text>
+    {Platform.OS === 'web' ? createElement('input', {
+      type: 'datetime-local', 'aria-label': 'Posting date and time', value: value.replace(' ', 'T'), disabled,
+      onChange: (event) => onChange(event.currentTarget.value.replace('T', ' ')),
+      style: { ...style, borderRadius: 8, borderStyle: 'solid', borderWidth: 1, font: 'inherit', minHeight: 44, padding: '0 10px' },
+    }) : <TextInput accessibilityLabel={postingTimeLabel} placeholder="YYYY-MM-DD HH:mm" value={value}
+      onChangeText={onChange} maxLength={16} editable={!disabled} style={[styles.input, style]} />}
+  </View>;
+}
+
 export default function StudioPostDestinations({ token, userId, admin, revision, timezone, section, initialView }: {
   token: string; userId: string; admin: boolean; revision: number; timezone: string;
   section: keyof typeof workspaceViews;
@@ -125,7 +142,8 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
     : detail.filter(({ status }) => status === 'approved' || status === 'published_manually' || status === 'published');
   const batchItems = detailItems.filter((item) => section === 'review'
     ? item.status === 'in_review' && can(item, 'approver')
-    : item.status === 'approved' && can(item, 'publisher') && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
+    : item.status === 'approved' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
+      && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
 
   return (
     <View style={styles.section}>
@@ -244,7 +262,7 @@ function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
     try {
       await updateStudioDestinationBatch(token, postId, items, review
         ? { action: 'approve' }
-        : { action: 'schedule', scheduledAt: readPostingTime(input) });
+        : { action: 'schedule', scheduledAt: readPostingTime(input), autoPublish: true });
       setOpen(false);
       onUpdated();
     } catch (cause) {
@@ -258,12 +276,10 @@ function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
     <Text style={{ color: theme.text }}>{items.map(({ handle }) => `@${handle}`).join(', ')}</Text>
     <Pressable accessibilityRole="button" disabled={busy} onPress={() => review ? void apply() : setOpen(!open)}
       style={[styles.button, { borderColor: theme.accent }]}>
-      <Text style={{ color: theme.accent }}>{review ? `Approve ${items.length} destinations` : `Schedule ${items.length} destinations`}</Text>
+      <Text style={{ color: theme.accent }}>{review ? `Approve ${items.length} destinations` : `Schedule ${items.length} Instagram posts`}</Text>
     </Pressable>
     {open ? <>
-      <Text style={{ color: theme.muted }}>Enter a manual posting time in your device time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</Text>
-      <TextInput accessibilityLabel={postingTimeLabel} value={input} onChangeText={setInput} maxLength={16} editable={!busy}
-        style={[styles.input, { borderColor: theme.border, color: theme.text }]} />
+      <PostingTimeInput value={input} onChange={setInput} disabled={busy} />
       <Pressable accessibilityRole="button" disabled={!input.trim() || busy} onPress={() => void apply()}
         style={[styles.button, { borderColor: theme.accent, opacity: !input.trim() || busy ? 0.5 : 1 }]}>
         <Text style={{ color: theme.accent }}>Confirm schedule</Text>
@@ -280,13 +296,13 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
   const { theme } = useTheme();
   const [input, setInput] = useState('');
   const [form, setForm] = useState<'caption' | 'note' | 'link' | 'schedule'>();
-  const [scheduleAutomatically, setScheduleAutomatically] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const editable = can('editor') && ['draft', 'changes_requested'].includes(item.status);
   const reviewable = can('approver') && item.status === 'in_review';
   const publishable = can('publisher') && item.status === 'approved' && item.publish_state !== 'processing';
+  const autoScheduled = item.auto_publish && Boolean(item.scheduled_at);
 
   async function run(action: () => Promise<unknown>, update = true) {
     if (busy) return;
@@ -305,13 +321,13 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
   const apply = (action: StudioDestinationAction) => void run(() => updateStudioPostDestination(token, item, action));
   function saveSchedule() {
     try {
-      apply({ action: 'schedule', scheduledAt: readPostingTime(input), autoPublish: scheduleAutomatically });
+      apply({ action: 'schedule', scheduledAt: readPostingTime(input), autoPublish: true });
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : 'Invalid posting time.');
     }
   }
   const inputLabel = form === 'caption' ? 'Destination caption'
-    : form === 'note' ? 'Review note' : form === 'schedule' ? postingTimeLabel : 'Live post URL';
+    : form === 'note' ? 'Review note' : 'Live post URL';
   const action = (label: string, onPress: () => void, disabled = busy) => (
     <Pressable accessibilityRole="button" disabled={disabled} style={[styles.button, { borderColor: theme.border, opacity: disabled ? 0.5 : 1 }]} onPress={onPress}>
       <Text style={{ color: theme.accent }}>{label}</Text>
@@ -329,29 +345,20 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
       {item.publish_error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{item.publish_error}</Text> : null}
       {item.published_at ? <Text style={{ color: theme.muted }}>Recorded on {dateFormat.format(new Date(item.published_at))}</Text> : null}
       {item.live_url ? <Text selectable style={{ color: theme.accent }}>{item.live_url}</Text> : null}
-      {publishable && !item.can_auto_publish ? <Text style={{ color: theme.muted }}>Use the caption and media to post on this account, then record the live link here.</Text> : null}
+      {publishable && !item.can_auto_publish && item.platform === 'instagram' ? <Text style={{ color: theme.muted }}>Connect Instagram in Social accounts to schedule automatic posting.</Text> : null}
+      {publishable && autoScheduled ? <Text style={{ color: theme.muted }}>Cancel the automatic schedule before posting manually.</Text> : null}
       <View style={styles.actions}>
         {Platform.OS === 'web' && form !== 'link' ? action('Download media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
         {editable ? action('Edit caption', () => { setForm('caption'); setInput(item.caption); }) : null}
         {editable ? action('Submit destination', () => apply({ action: 'submit' }), busy || Boolean(form)) : null}
         {reviewable ? action('Approve destination', () => apply({ action: 'approve' }), busy || Boolean(form)) : null}
         {reviewable ? action('Request changes', () => { setForm('note'); setInput(''); }) : null}
-        {publishable && item.can_auto_publish ? action(item.publish_state === 'failed' ? 'Retry Instagram publishing' : 'Publish to Instagram now', () => {
-          if (Platform.OS === 'web' && !window.confirm(`Publish this post to @${item.handle} now?`)) return;
-          apply({ action: 'publish_now' });
+        {publishable && !autoScheduled ? action('Post now', () => { setForm('link'); setInput(''); setCopied(false); }, busy || Boolean(form)) : null}
+        {publishable && item.can_auto_publish ? action(autoScheduled ? 'Reschedule post' : 'Schedule post', () => {
+          setForm('schedule');
+          setInput(item.scheduled_at && Date.parse(item.scheduled_at) > Date.now() ? localInput(new Date(item.scheduled_at)) : '');
         }, busy || Boolean(form)) : null}
-        {publishable && item.can_auto_publish ? action('Schedule automatic posting', () => {
-          setScheduleAutomatically(true);
-          setForm('schedule');
-          setInput(item.scheduled_at ? localInput(new Date(item.scheduled_at)) : '');
-        }) : null}
-        {publishable ? action(item.scheduled_at && !item.auto_publish ? 'Reschedule' : 'Schedule manual posting', () => {
-          setScheduleAutomatically(false);
-          setForm('schedule');
-          setInput(item.scheduled_at ? localInput(new Date(item.scheduled_at)) : '');
-        }) : null}
         {publishable && item.scheduled_at ? action('Cancel schedule', () => apply({ action: 'cancel_schedule' }), busy || Boolean(form)) : null}
-        {publishable && form !== 'link' ? action('Record manual publication', () => { setForm('link'); setInput(''); setCopied(false); }) : null}
       </View>
       {form ? (
         <View style={styles.section}>
@@ -362,16 +369,16 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
               () => void run(async () => { await navigator.clipboard.writeText(item.caption); setCopied(true); }, false)) : null}
             <Text style={{ color: theme.muted }}>Upload the approved media and caption on {studioPlatformLabels[item.platform]}, then paste the published post link.</Text>
           </> : null}
-          <Text style={{ color: theme.text }}>{inputLabel}</Text>
-          {form === 'schedule' ? <Text style={{ color: theme.text }}>{scheduleAutomatically ? 'Automatic Instagram posting' : 'Manual posting reminder'}</Text> : null}
-          {form === 'schedule' ? <Text style={{ color: theme.muted }}>Enter the time in your device time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</Text> : null}
-          <TextInput accessibilityLabel={inputLabel}
-            value={input} onChangeText={setInput} editable={!busy} multiline={form === 'caption' || form === 'note'}
-            maxLength={form === 'caption' ? 2200 : form === 'note' ? 1000 : form === 'schedule' ? 16 : 2048}
-            autoCapitalize={form === 'link' || form === 'schedule' ? 'none' : 'sentences'}
-            style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }, form === 'caption' && { textAlign: item.caption_align }]} />
+          {form === 'schedule' ? <PostingTimeInput value={input} onChange={setInput} disabled={busy} /> : <>
+            <Text style={{ color: theme.text }}>{inputLabel}</Text>
+            <TextInput accessibilityLabel={inputLabel}
+              value={input} onChangeText={setInput} editable={!busy} multiline={form === 'caption' || form === 'note'}
+              maxLength={form === 'caption' ? 2200 : form === 'note' ? 1000 : 2048}
+              autoCapitalize={form === 'link' ? 'none' : 'sentences'}
+              style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }, form === 'caption' && { textAlign: item.caption_align }]} />
+          </>}
           <View style={styles.actions}>
-            {action('Save', () => form === 'schedule' ? saveSchedule() : apply(form === 'caption' ? { action: 'edit', caption: input }
+            {action(form === 'schedule' ? 'Confirm schedule' : form === 'link' ? 'Save published link' : 'Save', () => form === 'schedule' ? saveSchedule() : apply(form === 'caption' ? { action: 'edit', caption: input }
               : form === 'note' ? { action: 'request_changes', note: input }
                 : { action: 'publish_manually', liveUrl: input }), busy || (form !== 'caption' && !input.trim()))}
             {action('Cancel', () => setForm(undefined))}

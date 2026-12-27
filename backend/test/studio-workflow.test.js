@@ -46,7 +46,17 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const reviewer = await user(company, 'reviewer');
   const publisher = await user(company, 'publisher');
   const outsider = await user(otherCompany, 'outsider', 'company_admin');
-  const app = request(createApp({ query: db.query.bind(db) }));
+  const app = request(createApp({
+    query: db.query.bind(db),
+    // Keep route transactions inside this test's fixture transaction.
+    connect: async () => ({
+      query: (sql, params) => db.query({
+        BEGIN: 'SAVEPOINT route_transaction', COMMIT: 'RELEASE SAVEPOINT route_transaction',
+        ROLLBACK: 'ROLLBACK TO SAVEPOINT route_transaction',
+      }[sql] ?? sql, params),
+      release() {},
+    }),
+  }));
   const api = (actor, method, path) => app[method]('/api/studio' + path).set('Authorization', 'Bearer ' + actor.token);
   const accountInput = { platform: 'instagram', displayName: 'Studio test', handle: '@studio.test' };
   await api(editor, 'post', '/social-accounts').send(accountInput).expect(403);
@@ -273,5 +283,15 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal(automatic.live_url, 'https://www.instagram.com/reel/test/');
   assert.equal(publishCalls, 1);
   meta.mock.restore();
+  const removePath = `/social-accounts/${account.id}`;
+  await api(publisher, 'delete', removePath).expect(403);
+  await api(outsider, 'delete', removePath).expect(404);
+  await db.query("UPDATE studio_post_destinations SET publish_state = 'processing' WHERE id = $1", [automaticId]);
+  await api(admin, 'delete', removePath).expect(409);
+  await db.query('UPDATE studio_post_destinations SET publish_state = NULL WHERE id = $1', [automaticId]);
   await api(admin, 'delete', `/social-accounts/${account.id}/instagram`).expect(204);
+  await api(admin, 'delete', removePath).expect(204);
+  assert.equal((await db.query('SELECT id FROM studio_post_destinations WHERE account_id = $1', [account.id])).rowCount, 0);
+  assert.equal((await db.query('SELECT id FROM studio_posts WHERE id = $1', [automaticPost.id])).rowCount, 1);
+  assert.deepEqual((await api(admin, 'get', '/social-accounts').expect(200)).body.accounts.map(({ id }) => id), [second.id]);
 });

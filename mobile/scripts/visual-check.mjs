@@ -33,11 +33,12 @@ const browser = await chromium.launch({
 });
 
 try {
-  const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || 390), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1,
+  const page = await browser.newPage({ viewport: { width: Number(process.env.BIZCHAT_VISUAL_WIDTH || (mockInstagram ? 1440 : 390)), height: Number(process.env.BIZCHAT_VISUAL_HEIGHT || 844) }, deviceScaleFactor: 1,
     ...((mockStudio || mockInstagram) && { timezoneId: 'UTC', serviceWorkers: 'block' }) });
   const browserErrors = [];
   const otherCompanyId = '11000000-0000-0000-0000-000000000000';
   const callResponses = [];
+  let removedStudioAccount = false;
   page.on('console', (message) => {
     const expectedMockRealtimeFailure = mockAuthenticated && message.text().includes('WebSocket connection');
     if (message.type() === 'error' && !expectedMockRealtimeFailure) browserErrors.push(message.text());
@@ -104,12 +105,17 @@ try {
           await route.fulfill({ json: { accountId: studioAccount.id, username: studioAccount.handle } });
           return;
         }
+        if (mockInstagram && method === 'DELETE' && path === `/api/studio/social-accounts/${studioAccount.id}`) {
+          removedStudioAccount = true;
+          await route.fulfill({ status: 204 });
+          return;
+        }
         const data = {
           '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: false,
             canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
             translationProviders: mockStudioHome ? { openai: false, mayura: false } : null, translationLanguages: {} },
           '/api/studio/posts': { posts: [], hasMore: false },
-          '/api/studio/social-accounts': { accounts: [studioAccount], instagramAvailable: mockInstagram },
+          '/api/studio/social-accounts': { accounts: removedStudioAccount ? [] : [studioAccount], instagramAvailable: mockInstagram },
           '/api/studio/members': { members: [] },
           '/api/studio/post-destinations': { destinations: [studioDestination] },
         };
@@ -213,6 +219,7 @@ try {
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
   if (mockInstagram) {
     const button = (name) => page.getByRole('button', { name, exact: true });
+    page.setDefaultTimeout(10_000);
     await button('Social accounts').click();
     await button('Connect Instagram').click();
     await page.getByText('Connected @studio.test for automatic publishing.', { exact: true }).waitFor();
@@ -221,14 +228,36 @@ try {
     if (process.env.BIZCHAT_INSTAGRAM_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_INSTAGRAM_PREVIEW });
     await button('Ready to publish').click();
     await button('Open publication for preview.png').click();
-    await button('Publish to Instagram now').waitFor();
-    await button('Schedule automatic posting').click();
-    const planned = new Date(Date.now() + 300_000).toISOString().slice(0, 16).replace('T', ' ');
-    await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)').fill(planned);
-    await button('Save').click();
+    await button('Post now').waitFor();
+    await button('Schedule post').click();
+    const planned = new Date(Date.now() + 300_000).toISOString().slice(0, 16);
+    await page.getByLabel('Posting date and time').fill(planned);
+    if (process.env.BIZCHAT_SCHEDULE_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_SCHEDULE_PREVIEW, fullPage: true });
+    await button('Confirm schedule').click();
     await page.getByText('Automatic posting planned for', { exact: false }).waitFor();
+    await button('Content calendar').click();
+    await page.getByText('Posting times in Asia/Riyadh').waitFor();
+    await button('Month').click();
+    await button('Week').click();
+    await button('Agenda').click();
+    const event = page.getByRole('button').filter({ hasText: 'Preview caption' });
+    if (!(await event.count())) await button('Next period').click();
+    await event.click();
+    await button('Reschedule post').waitFor();
+    await button('Cancel schedule').click();
+    await page.getByText('No posts in this period.').waitFor();
+    await button('Social accounts').click();
+    await button('Remove @studio.test from Studio').click();
+    if (process.env.BIZCHAT_REMOVAL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_REMOVAL_PREVIEW, fullPage: true });
+    await button('Keep account').click();
+    if (removedStudioAccount) throw new Error('Canceling removal deleted the account');
+    await button('Remove @studio.test from Studio').click();
+    await button('Confirm removal').click();
+    await page.getByText('Removed @studio.test from Studio.', { exact: true }).waitFor();
+    await page.getByText('0 accounts', { exact: true }).waitFor();
+    if (!removedStudioAccount) throw new Error('Account removal did not reach the API');
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
-    console.log('Instagram callback, connection status, and automatic scheduling passed.');
+    console.log('Instagram callback, scheduling, cancellation and account removal passed.');
   } else if (mockStudioHome) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
@@ -307,33 +336,16 @@ try {
     page.setDefaultTimeout(10_000);
     await button('1 Ready to publish').click();
     await button('Open publication for preview.png').click();
-    await button('Schedule manual posting').click();
-    const planned = new Date(Date.now() + 300_000).toISOString().slice(0, 16).replace('T', ' ');
-    await page.getByLabel('Posting time (YYYY-MM-DD HH:mm)').fill(planned);
-    await button('Save').click();
-    await page.getByText('Planned for', { exact: false }).waitFor();
-    await button('Plan').click();
-    await page.getByText('Posting times in Asia/Riyadh').waitFor();
-    await button('Month').click();
-    await button('Week').click();
-    await button('Agenda').click();
-    const event = page.getByRole('button').filter({ hasText: 'Preview caption' });
-    if (!(await event.count())) await button('Next period').click();
-    await event.click();
-    await button('Reschedule').waitFor();
-    await button('Cancel schedule').click();
-    await page.getByText('No posts in this period.').waitFor();
-    await button('Publish').click();
-    await button('Open publication for preview.png').click();
-    await button('Record manual publication').click();
+    if (await button('Schedule post').count()) throw new Error('Scheduling was offered without an Instagram connection');
+    await button('Post now').click();
     await page.getByLabel('Live post URL').fill('https://example.com/studio-post');
-    await button('Save').click();
+    await button('Save published link').click();
     await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
     await button('Publication history').click();
     await button('Open publication for preview.png').click();
     await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
-    console.log('Studio scheduling, cancellation and publication history passed.');
+    console.log('Studio manual posting and publication history passed.');
   } else if (mockIncomingCall) {
     await page.getByText('Incoming Voice Call', { exact: true }).waitFor();
     await page.getByText('Sri Vallavan Finance', { exact: true }).waitFor();

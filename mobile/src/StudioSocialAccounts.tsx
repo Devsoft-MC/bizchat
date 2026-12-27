@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
-  completeStudioInstagramConnection, createStudioSocialAccount, disconnectStudioInstagram, getStudioSocialAccounts,
+  completeStudioInstagramConnection, createStudioSocialAccount, disconnectStudioInstagram, getStudioSocialAccounts, removeStudioSocialAccount,
   setStudioSocialAccountRole, startStudioInstagramConnection, studioPlatformLabels,
   type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioSocialAccount,
 } from './api';
@@ -18,6 +18,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   const wide = useWindowDimensions().width >= 1050;
   const [accounts, setAccounts] = useState<StudioSocialAccount[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [removeId, setRemoveId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [platform, setPlatform] = useState<StudioPlatform>('instagram');
   const [displayName, setDisplayName] = useState('');
@@ -111,6 +112,23 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
     }
   }
 
+  async function removeAccount(account: StudioSocialAccount) {
+    setSaving(true);
+    setConnectionMessage('');
+    try {
+      await removeStudioSocialAccount(token, account.id);
+      setAccounts((items) => items.filter(({ id }) => id !== account.id));
+      if (selectedId === account.id) setSelectedId(null);
+      if (filter === account.platform && !accounts.some(({ id, platform }) => id !== account.id && platform === filter)) setFilter('');
+      setRemoveId(null);
+      setConnectionMessage(`Removed @${account.handle} from Studio.`);
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to remove the social account.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function updateRole(account: StudioSocialAccount, memberId: string, role: StudioAccountRole, granted: boolean) {
     setSaving(true);
     setError('');
@@ -198,11 +216,11 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
               : account.connection_status === 'expired' ? 'Instagram reconnection required' : 'Manual publishing'}
             {canManage ? ` · ${new Set(account.grants.map(({ userId }) => userId)).size} assigned staff` : ''}
           </Text>
-          {canManage && Platform.OS === 'web' && account.platform === 'instagram' && instagramAvailable ? (
+          {canManage && Platform.OS === 'web' && account.platform === 'instagram' && (instagramAvailable || account.connection_status) ? (
             <>
-              <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void connectInstagram(account)} style={styles.action}>
+              {instagramAvailable ? <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void connectInstagram(account)} style={styles.action}>
                 <Text style={{ color: theme.accent }}>{account.connection_status ? 'Reconnect Instagram' : 'Connect Instagram'}</Text>
-              </Pressable>
+              </Pressable> : null}
               {account.connection_status ? (
                 <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void disconnectInstagram(account)} style={styles.action}>
                   <Text style={{ color: theme.accent }}>Disconnect Instagram</Text>
@@ -219,6 +237,23 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
               <Text style={{ color: theme.accent }}>{selectedId === account.id ? 'Hide staff access' : 'Manage staff access'}</Text>
             </Pressable>
           ) : <Text style={{ color: theme.text }}>{account.grants.map(({ role }) => roles[role]).join(' · ')}</Text>}
+          {canManage && removeId !== account.id ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Remove @${account.handle} from Studio`}
+              disabled={saving || loading} onPress={() => setRemoveId(account.id)} style={styles.action}>
+              <Text style={{ color: theme.accent }}>Remove account</Text>
+            </Pressable>
+          ) : null}
+          {canManage && removeId === account.id ? <>
+            <Text style={{ color: theme.text }}>Remove @{account.handle} from Studio? This cancels its schedules and deletes its Studio versions, staff access, and publishing history. Original drafts and posts already live on {studioPlatformLabels[account.platform]} stay in place.</Text>
+            <View style={styles.row}>
+              <Pressable accessibilityRole="button" disabled={saving} onPress={() => void removeAccount(account)} style={styles.action}>
+                <Text style={{ color: theme.accent }}>Confirm removal</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={saving} onPress={() => setRemoveId(null)} style={styles.action}>
+                <Text style={{ color: theme.accent }}>Keep account</Text>
+              </Pressable>
+            </View>
+          </> : null}
         </View>
       ))}
       </View>

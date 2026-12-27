@@ -12,6 +12,7 @@ const accountInput = z.object({
   )
 });
 const grantParams = z.object({ accountId: z.string().uuid(), userId: z.string().uuid() });
+const accountParams = grantParams.pick({ accountId: true });
 const grantInput = z.object({ role: z.enum(['editor', 'approver', 'publisher']), granted: z.boolean() });
 
 export function addStudioSocialAccountRoutes(router, db, requireAdmin) {
@@ -80,4 +81,32 @@ export function addStudioSocialAccountRoutes(router, db, requireAdmin) {
       response.json({ accountId, userId, role, granted });
     })
   );
+
+  router.delete('/social-accounts/:accountId', requireAdmin, validate(accountParams, 'params'), asyncHandler(async (request, response) => {
+    const target = [request.studio.id, request.params.accountId];
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const account = await client.query(
+        'SELECT id FROM studio_social_accounts WHERE company_id = $1 AND id = $2 FOR UPDATE', target
+      );
+      if (!account.rowCount) throw notFound('Social account not found');
+
+      const destinations = await client.query(
+        'SELECT publish_state FROM studio_post_destinations WHERE company_id = $1 AND account_id = $2 FOR UPDATE', target
+      );
+      if (destinations.rows.some(({ publish_state }) => publish_state === 'processing')) {
+        throw new AppError(409, 'publish_in_progress', 'Wait for publishing to finish before removing this account.');
+      }
+
+      await client.query('DELETE FROM studio_social_accounts WHERE company_id = $1 AND id = $2', target);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    response.status(204).end();
+  }));
 }

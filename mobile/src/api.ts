@@ -283,6 +283,10 @@ export function createStudioSocialAccount(token: string, input: { platform: Stud
   }, token);
 }
 
+export function removeStudioSocialAccount(token: string, accountId: string) {
+  return apiRequest<void>(`/studio/social-accounts/${accountId}`, { method: 'DELETE' }, token);
+}
+
 export function setStudioSocialAccountRole(token: string, accountId: string, userId: string, role: StudioAccountRole, granted: boolean) {
   return apiRequest<{ accountId: string; userId: string; role: StudioAccountRole; granted: boolean }>(
     `/studio/social-accounts/${accountId}/members/${userId}`, {
@@ -389,7 +393,7 @@ export function updateStudioPostDestination(token: string, destination: StudioPo
 }
 
 export function updateStudioDestinationBatch(token: string, postId: string, destinations: StudioPostDestination[],
-  action: { action: 'approve' } | { action: 'schedule'; scheduledAt: string }) {
+  action: { action: 'approve' } | { action: 'schedule'; scheduledAt: string; autoPublish?: boolean }) {
   return apiRequest<{ ids: string[] }>('/studio/post-destinations/batch', {
     method: 'PATCH',
     body: JSON.stringify({ ...action, postId, destinations: destinations.map(({ id, version }) => ({ id, version })) }),
