@@ -14,6 +14,8 @@ const postParams = z.object({ postId: z.string().uuid() });
 const cursorInput = z.object({ before: z.string().datetime({ offset: true }).optional(), beforeId: z.string().uuid().optional() })
   .refine(({ before, beforeId }) => Boolean(before) === Boolean(beforeId), 'Both pagination fields are required');
 const postVersion = z.string().datetime({ offset: true });
+const removeDraftInput = z.object({ version: postVersion });
+const draftDestination = "status IN ('draft', 'changes_requested') AND scheduled_at IS NULL AND published_at IS NULL AND publish_state IS NULL";
 const destinationBatch = z.object({
   destinations: z.array(z.object({
     accountId: z.string().uuid().transform((id) => id.toLowerCase()),
@@ -143,7 +145,10 @@ export function addStudioPostRoutes(router, db) {
     if (!cursor.success) throw new AppError(400, 'invalid_cursor', 'Invalid Studio posts page');
     const { before, beforeId } = cursor.data;
     const { rows } = await db.query(
-      `SELECT ${fields} FROM studio_posts WHERE company_id = $1
+      `SELECT ${fields}, NOT EXISTS (
+         SELECT 1 FROM studio_post_destinations d WHERE d.company_id = studio_posts.company_id
+           AND d.post_id = studio_posts.id AND NOT (${draftDestination})
+       ) AS draft_destinations_only FROM studio_posts WHERE company_id = $1
          AND (NOT destination_mode OR created_by = $4 OR $5::boolean)
          AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::uuid))
        ORDER BY updated_at DESC, id DESC LIMIT 21`,
@@ -190,6 +195,37 @@ export function addStudioPostRoutes(router, db) {
   }
 
   const editable = "status IN ('draft', 'changes_requested') AND (created_by = $3 OR $4::boolean)";
+
+  router.delete('/posts/:postId', canEdit, postId, validate(removeDraftInput), asyncHandler(async (request, response) => {
+    const target = [request.studio.id, request.params.postId, request.auth.sub, request.studio.role === 'company_admin', request.body.version];
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [post] } = await client.query(
+        `SELECT ${editable} AND updated_at = $5::timestamptz AS removable
+         FROM studio_posts WHERE company_id = $1 AND id = $2 AND (created_by = $3 OR $4::boolean) FOR UPDATE`, target
+      );
+      if (!post) throw notFound('Studio post not found');
+      if (!post.removable) throw new AppError(409, 'studio_post_state', 'This draft changed or is no longer a draft. Refresh Studio posts and try again.');
+
+      // Lock destinations so approval or submission cannot race with the cascading delete.
+      const { rows: destinations } = await client.query(
+        `SELECT (${draftDestination}) AS removable FROM studio_post_destinations
+         WHERE company_id = $1 AND post_id = $2 ORDER BY id FOR UPDATE`, target.slice(0, 2)
+      );
+      if (destinations.some(({ removable }) => !removable)) {
+        throw new AppError(409, 'studio_destination_state', 'A version is already in review, approved, scheduled, or published.');
+      }
+      await client.query('DELETE FROM studio_posts WHERE company_id = $1 AND id = $2', target.slice(0, 2));
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    response.status(204).end();
+  }));
 
   router.put('/posts/:postId', canEdit, postId, receiveUpload, asyncHandler(async (request, response) => {
     const upload = await readDraftUpload(request, { fileRequired: false });

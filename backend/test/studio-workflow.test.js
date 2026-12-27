@@ -3,6 +3,29 @@ import test from 'node:test';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
 import request from 'supertest';
+import sharp from 'sharp';
+
+function mp4Box(type, ...body) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(head.length + body.reduce((total, buffer) => total + buffer.length, 0));
+  head.write(type, 4);
+  return Buffer.concat([head, ...body]);
+}
+
+function reelFixture(fastStart = true, durationMs = 5000) {
+  const timing = Buffer.alloc(20);
+  timing.writeUInt32BE(1000, 12);
+  timing.writeUInt32BE(durationMs, 16);
+  const handler = Buffer.alloc(12);
+  handler.write('vide', 8);
+  const sample = Buffer.alloc(28);
+  sample.writeUInt16BE(1080, 24);
+  const description = mp4Box('stsd', Buffer.alloc(8), mp4Box('avc1', sample));
+  const movie = mp4Box('moov', mp4Box('mvhd', timing),
+    mp4Box('trak', mp4Box('mdia', mp4Box('hdlr', handler), mp4Box('minf', mp4Box('stbl', description)))));
+  const data = mp4Box('mdat', Buffer.from([1]));
+  return Buffer.concat([mp4Box('ftyp', Buffer.from('isom')), ...(fastStart ? [movie, data] : [data, movie])]);
+}
 
 test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATABASE }, async (t) => {
   process.env.DATABASE_URL ??= 'postgresql://localhost/unused';
@@ -11,9 +34,12 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   process.env.STUDIO_META_APP_ID = '123';
   process.env.STUDIO_META_APP_SECRET = 'test-only';
   process.env.STUDIO_INSTAGRAM_CONFIG_ID = '456';
+  process.env.STUDIO_FACEBOOK_CONFIG_ID = '457';
   process.env.STUDIO_SOCIAL_TOKEN_KEY = '12'.repeat(32);
   const { createApp } = await import('../src/app.js');
   const { publishDue } = await import('../src/lib/studio-publisher.js');
+  const { prepareNextStudioReel } = await import('../src/lib/studio-reel-preparer.js');
+  const { inspectInstagramReel, readReelSource } = await import('../src/lib/instagram-reel.js');
   const db = new pg.Client({
     database: process.env.STUDIO_TEST_DATABASE,
     host: process.env.PGHOST,
@@ -75,6 +101,18 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
     .attach('media', bytes, { filename: 'clip.mp4', contentType: 'video/mp4' });
   await upload(Buffer.from('invalid')).expect(400);
   const clip = Buffer.from('000000146674797069736f6d', 'hex');
+  const { body: { post: removableDraft } } = await upload(clip).expect(201);
+  const draftPath = `/posts/${removableDraft.id}`;
+  const removeDraft = (actor, post, version = post.cursor_time) => api(actor, 'delete', `/posts/${post.id}`).send({ version });
+  await removeDraft(publisher, removableDraft).expect(403);
+  await removeDraft(outsider, removableDraft).expect(404);
+  await removeDraft(editor, removableDraft, '2000-01-01T00:00:00Z').expect(409);
+  const { body: { id: removableVersion } } = await api(editor, 'post', '/post-destinations')
+    .send({ postId: removableDraft.id, accountId: account.id, caption: 'Draft version' }).expect(201);
+  await removeDraft(editor, removableDraft).expect(204);
+  await api(editor, 'get', `${draftPath}/media`).expect(404);
+  assert.equal((await db.query('SELECT id FROM studio_post_destinations WHERE id = $1', [removableVersion])).rowCount, 0);
+
   const { body: { post } } = await upload(clip).expect(201);
   await api(outsider, 'get', `/posts/${post.id}/media`).expect(404);
   const fetchMock = t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -97,6 +135,9 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const change = (actor, action, version, extra) => api(actor, 'patch', path).send({ action, version, ...extra });
   await api(reviewer, 'get', path + '/media').expect(404);
   await change(editor, 'submit', 1).expect(200);
+  await removeDraft(editor, post).expect(409);
+  const { body: { posts } } = await api(editor, 'get', '/posts').expect(200);
+  assert.equal(posts.find(({ id: postId }) => postId === post.id).draft_destinations_only, false);
   await change(reviewer, 'approve', 2).expect(200);
   await api(publisher, 'get', path + '/media').expect('Content-Type', /video\/mp4/).expect(200);
   const scheduledAt = new Date(Date.now() + 86_400_000).toISOString();
@@ -227,6 +268,8 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
 
   let handle = 'another.account';
   let publishCalls = 0;
+  let providerPublished = false;
+  const reel = reelFixture();
   const meta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
     const url = new URL(resource);
     assert.equal(url.origin, 'https://graph.facebook.com');
@@ -240,18 +283,24 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
       case '/v27.0/me/assigned_instagram_accounts':
         return Response.json({ data: [{ id: '201', username: handle }] });
       case '/v27.0/201/media': {
+        if (options.method !== 'POST') {
+          return Response.json({ data: [{ id: '203', permalink: 'https://www.instagram.com/reel/test/', caption: 'Automatic caption', timestamp: new Date().toISOString() }] });
+        }
         const media = new URL(JSON.parse(options.body).video_url);
-        const response = await app.get('/api/' + media.pathname.split('/api/').at(-1)).expect(200);
-        assert.deepEqual(response.body, clip);
+        const path = '/api/' + media.pathname.split('/api/').at(-1);
+        await app.head(path).expect('Accept-Ranges', 'bytes').expect('Content-Length', String(reel.length)).expect(200);
+        const partial = await app.get(path).set('Range', 'bytes=0-7').expect('Content-Range', `bytes 0-7/${reel.length}`).expect(206);
+        assert.deepEqual(partial.body, reel.subarray(0, 8));
+        await app.get(path).set('Range', 'bytes=100000-').expect('Content-Range', `bytes */${reel.length}`).expect(416);
+        const response = await app.get(path).expect(200);
+        assert.deepEqual(response.body, reel);
         return Response.json({ id: '202' });
       }
       case '/v27.0/202':
-        return Response.json({ status_code: 'FINISHED' });
+        return Response.json({ status_code: providerPublished ? 'PUBLISHED' : 'FINISHED' });
       case '/v27.0/201/media_publish':
         publishCalls++;
-        return Response.json({ id: '203' });
-      case '/v27.0/203':
-        return Response.json({ permalink: 'https://www.instagram.com/reel/test/' });
+        throw new Error('Connection lost after sending publish');
       default:
         throw new Error(`Unexpected Meta path ${url.pathname}`);
     }
@@ -264,18 +313,49 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal(connection.expires_at, null);
   assert.notEqual(connection.token_encrypted, 'mock-system-token');
 
-  const { body: { post: automaticPost } } = await upload(clip).expect(201);
+  const { body: { post: rejectedReel } } = await upload(reelFixture(false, 1500)).expect(201);
+  const { body: { id: rejectedReelId } } = await api(editor, 'post', '/post-destinations')
+    .send({ postId: rejectedReel.id, accountId: account.id, caption: 'Not optimized' }).expect(201);
+  const rejectedPath = `/post-destinations/${rejectedReelId}`;
+  await api(editor, 'patch', rejectedPath).send({ action: 'submit', version: 1 }).expect(200);
+  await api(reviewer, 'patch', rejectedPath).send({ action: 'approve', version: 2 }).expect(200);
+  const rejected = await api(publisher, 'patch', rejectedPath).send({ action: 'schedule', version: 3, scheduledAt, autoPublish: true }).expect(400);
+  assert.match(rejected.body.error.message, /between 3 seconds and 15 minutes/);
+
+  const originalReel = reelFixture(false);
+  const { body: { post: automaticPost } } = await upload(originalReel).expect(201);
   const { body: { id: automaticId } } = await api(editor, 'post', '/post-destinations')
     .send({ postId: automaticPost.id, accountId: account.id, caption: 'Automatic caption' }).expect(201);
   const auto = (actor, action, version, extra) => api(actor, 'patch', `/post-destinations/${automaticId}`).send({ action, version, ...extra });
   await auto(editor, 'submit', 1).expect(200);
   await auto(reviewer, 'approve', 2).expect(200);
   await auto(publisher, 'schedule', 3, { scheduledAt, autoPublish: true }).expect(200);
-  await publishDue(db);
   await auto(publisher, 'publish_now', 4).expect(200);
+  await publishDue(db);
+  const { rows: [waiting] } = await db.query('SELECT publish_state, publish_attempts FROM studio_post_destinations WHERE id = $1', [automaticId]);
+  assert.deepEqual(waiting, { publish_state: null, publish_attempts: 0 });
+  const getAutomatic = async () => (await api(publisher, 'get', '/post-destinations').expect(200)).body.destinations.find(({ id }) => id === automaticId);
+  assert.equal((await getAutomatic()).reel_preparation, 'queued');
+  let converted = 0;
+  for (let step = 0; step < 20 && (await getAutomatic()).reel_preparation === 'queued'; step++) {
+    await prepareNextStudioReel(db, async (bytes) => {
+      readReelSource(bytes);
+      if (bytes.equals(originalReel)) converted++;
+      return reel;
+    });
+  }
+  assert.equal(converted, 1);
+  assert.equal((await getAutomatic()).reel_preparation, 'ready');
+  const { rows: [original] } = await db.query('SELECT media FROM studio_posts WHERE id = $1', [automaticPost.id]);
+  assert.equal(inspectInstagramReel(original.media).fastStart, false);
+  assert.deepEqual(original.media, originalReel);
   await publishDue(db);
   await db.query('UPDATE studio_post_destinations SET publish_next_at = now() WHERE id = $1', [automaticId]);
   await publishDue(db);
+  await db.query('UPDATE studio_post_destinations SET publish_next_at = now() WHERE id = $1', [automaticId]);
+  await publishDue(db);
+  providerPublished = true;
+  await db.query('UPDATE studio_post_destinations SET publish_next_at = now() WHERE id = $1', [automaticId]);
   await publishDue(db);
   const { body: history } = await api(publisher, 'get', '/post-destinations').expect(200);
   const automatic = history.destinations.find((item) => item.id === automaticId);
@@ -294,4 +374,41 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal((await db.query('SELECT id FROM studio_post_destinations WHERE account_id = $1', [account.id])).rowCount, 0);
   assert.equal((await db.query('SELECT id FROM studio_posts WHERE id = $1', [automaticPost.id])).rowCount, 1);
   assert.deepEqual((await api(admin, 'get', '/social-accounts').expect(200)).body.accounts.map(({ id }) => id), [second.id]);
+
+  const { body: { account: facebook } } = await api(admin, 'post', '/social-accounts')
+    .send({ platform: 'facebook', displayName: 'Facebook pilot', handle: '301' }).expect(201);
+  const { body: facebookAuthorization } = await api(admin, 'post', `/social-accounts/${facebook.id}/facebook/connect`).expect(200);
+  const facebookLogin = new URL(facebookAuthorization.url);
+  assert.equal(facebookLogin.searchParams.get('config_id'), '457');
+  await api(admin, 'post', '/facebook/complete').send({ code: 'code', state }).expect(400);
+  let facebookPublishCalls = 0;
+  const facebookMeta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
+    const url = new URL(resource);
+    if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'mock-facebook-user-token' });
+    if (url.pathname.endsWith('/me/accounts')) return Response.json({ data: [{ id: '301', access_token: 'mock-page-token', tasks: ['CREATE_CONTENT'] }] });
+    if (url.pathname.endsWith('/301/photos')) {
+      assert.equal(options.headers.Authorization, 'Bearer mock-page-token');
+      assert.equal(options.body.get('caption'), 'Facebook photo');
+      facebookPublishCalls++;
+      return Response.json({ id: '302', post_id: '301_303' });
+    }
+    throw new Error(`Unexpected Facebook path ${url.pathname}`);
+  });
+  await api(admin, 'post', '/facebook/complete').send({ code: 'code', state: facebookLogin.searchParams.get('state') }).expect(200);
+  const photo = await sharp({ create: { width: 600, height: 600, channels: 3, background: 'blue' } }).png().toBuffer();
+  const { body: { post: facebookPost } } = await api(admin, 'post', '/posts')
+    .field('caption', 'Facebook photo').attach('media', photo, { filename: 'photo.png', contentType: 'image/png' }).expect(201);
+  const { body: { id: photoId } } = await api(admin, 'post', '/post-destinations')
+    .send({ postId: facebookPost.id, accountId: facebook.id, caption: 'Facebook photo' }).expect(201);
+  const facebookPath = `/post-destinations/${photoId}`;
+  await api(admin, 'patch', facebookPath).send({ action: 'submit', version: 1 }).expect(200);
+  await api(admin, 'patch', facebookPath).send({ action: 'approve', version: 2 }).expect(200);
+  await api(admin, 'patch', facebookPath).send({ action: 'schedule', version: 3, scheduledAt, autoPublish: true }).expect(200);
+  await db.query("UPDATE studio_post_destinations SET scheduled_at = now() - interval '1 second' WHERE id = $1", [photoId]);
+  await publishDue(db);
+  await publishDue(db);
+  const { rows: [publishedPhoto] } = await db.query('SELECT status, live_url FROM studio_post_destinations WHERE id = $1', [photoId]);
+  assert.deepEqual(publishedPhoto, { status: 'published', live_url: 'https://www.facebook.com/photo/?fbid=302' });
+  assert.equal(facebookPublishCalls, 1);
+  facebookMeta.mock.restore();
 });

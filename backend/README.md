@@ -108,7 +108,7 @@ taken from the signed JWT and is never accepted from client request data.
 
 ## Studio workflow verification
 
-Apply migrations 007 through 015 before deploying the Studio backend to an existing database.
+Apply migrations 007 through 016 before deploying the Studio backend to an existing database.
 Publishers can schedule manual posting and record the live HTTPS link in Studio.
 For a connected Instagram account, they can also publish an approved destination immediately or schedule it for automatic publishing.
 
@@ -119,6 +119,21 @@ must allow `instagram_content_publish`. Register the exact `STUDIO_INSTAGRAM_RED
 and keep `STUDIO_PUBLIC_API_URL` publicly reachable so Meta can fetch the media during publishing.
 In Studio web, an organization admin adds the exact Instagram handle and selects **Connect Instagram**.
 Use an authorized tester to verify login and publication before requesting access for other organizations.
+
+Studio schedules JPEG/PNG uploads as single-photo Instagram posts and MP4 uploads as Reels.
+Install FFmpeg with the `libx264` and AAC encoders on the backend host. The service uses `ffmpeg`
+from its PATH by default, or an explicit executable path in `STUDIO_FFMPEG_PATH`.
+After submission, Studio converts the Reel in the background to a Fast Start MP4 with H.264 and
+AAC audio when present. The original stays available for review and download. A Reel can be
+scheduled while it is being prepared. The publisher waits until preparation succeeds, and a
+conversion failure appears on the destination instead of sending the original MP4 to Meta.
+
+For Facebook Page photo publishing, configure `STUDIO_FACEBOOK_CONFIG_ID` with a separate Facebook Login
+for Business configuration using a User access token, Facebook Page assets, and `pages_show_list`,
+`pages_read_engagement`, and `pages_manage_posts`. Register `STUDIO_FACEBOOK_REDIRECT_URL` in Meta
+(production default `https://chatto.nexovantsolutions.com/facebook-connect`). In Studio, register the
+Page using its numeric Page ID and connect it with an account that can create content on that Page.
+Keep the Meta app secret and Page tokens on the backend. Facebook videos currently use manual posting.
 
 To include the Studio integration test, point the PostgreSQL `PGHOST`, `PGPORT`, and `PGUSER`
 settings at a disposable database cluster, then run `STUDIO_TEST_DATABASE=studio_test npm test`

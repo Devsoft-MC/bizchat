@@ -3,7 +3,7 @@ import { createElement, useEffect, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, Eye, ImagePlus } from 'lucide-react-native';
 import {
-  addStudioPostDestination, getStudioPosts, getStudioSocialAccounts, loadStudioMedia, previewStudioTranslation, reviewStudioPost,
+  addStudioPostDestination, getStudioPosts, getStudioSocialAccounts, loadStudioMedia, previewStudioTranslation, removeStudioDraft, reviewStudioPost,
   saveStudioPost, studioPlatformLabels, submitStudioPost, type CaptionAlign, type StudioPost, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
@@ -47,6 +47,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   const [target, setTarget] = useState('en');
   const [preview, setPreview] = useState<string | null>(null);
   const [review, setReview] = useState<string | null>(null);
+  const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [pending, setPending] = useState(true);
   const [error, setError] = useState('');
@@ -112,7 +113,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
 
   async function loadPage(before?: StudioPost) {
     const page = await getStudioPosts(token, before);
-    if (!before) { setReview(null); setPreview(null); }
+    if (!before) { setReview(null); setPreview(null); setConfirmRemoval(null); }
     setPosts((previous) => before ? [...previous, ...page.posts.filter((post) => !previous.some(({ id }) => id === post.id))] : page.posts);
     setHasMore(page.hasMore);
   }
@@ -180,7 +181,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
           submit, version: draft?.cursor_time,
         } : undefined;
         const { post } = await saveStudioPost(token, caption, align, file, draft?.id, destinationBatch);
-        updatePost(post);
+        updatePost(destinationBatch ? { ...post, draft_destinations_only: !submit } : post);
         edit(null);
         if (destinationBatch) onDestinationAdded();
         setNotice(submit ? 'Destination versions submitted for review.' : destinationBatch ? 'Draft and destination versions saved.' : 'Draft saved.');
@@ -251,6 +252,8 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                 </Pressable>;
               })}
               {selectedAccounts.length ? <Text style={{ color: theme.muted }}>Saving destination versions locks the shared media and gives each account its own review.</Text> : null}
+              {videoSource && editorAccounts.some(({ id, platform }) => platform === 'instagram' && selectedAccounts.includes(id))
+                ? <Text style={{ color: theme.muted }}>Studio will prepare this video as an Instagram Reel after submission.</Text> : null}
             </View>
             <View style={card}>
               <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{selectedAccounts.length ? 'Adapt by destination' : 'Caption'}</Text>
@@ -315,6 +318,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
       {visiblePosts.map((post) => {
         const ownsDraft = canEdit && (companyAdmin || post.created_by === userId);
         const editable = ownsDraft && !post.destination_mode && ['draft', 'changes_requested'].includes(post.status);
+        const removable = editable || (ownsDraft && post.status === 'draft' && post.destination_mode && post.draft_destinations_only);
         return (
           <View key={post.id} style={card}>
             <Text style={[styles.title, { color: theme.text }]}>{post.media_name} · {post.destination_mode ? 'Source for destination versions' : statusLabels[post.status]}</Text>
@@ -330,7 +334,23 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                 setNotice('Post submitted for review.');
               }), pending || Boolean(editing)) : null}
               {canReview && post.status === 'in_review' && review !== post.id ? action('Review post', () => { setPreview(post.id); setReview(post.id); setNote(''); }) : null}
+              {removable && confirmRemoval !== post.id ? action('Remove draft', () => setConfirmRemoval(post.id)) : null}
             </View>
+            {removable && confirmRemoval === post.id ? <>
+              <Text style={{ color: theme.text }}>Remove this draft and its draft versions from Studio?</Text>
+              <View style={styles.actions}>
+                {action('Confirm removal', () => void run(async () => {
+                  await removeStudioDraft(token, post);
+                  setPosts((items) => items.filter(({ id }) => id !== post.id));
+                  setConfirmRemoval(null);
+                  if (preview === post.id) setPreview(null);
+                  if (choosing === post.id) setChoosing(null);
+                  onDestinationAdded();
+                  setNotice('Draft removed.');
+                }))}
+                {action('Keep draft', () => setConfirmRemoval(null))}
+              </View>
+            </> : null}
             {choosing === post.id ? (
               <View style={card}>
                 <Text style={{ color: theme.muted }}>Choose an account. Adding a destination fixes the shared source media for review.</Text>
@@ -339,7 +359,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                   <View key={account.id}>
                     {action(`${studioPlatformLabels[account.platform]} · @${account.handle}`, () => void run(async () => {
                       await addStudioPostDestination(token, post.id, account.id, post.caption);
-                      updatePost({ ...post, destination_mode: true });
+                      updatePost({ ...post, destination_mode: true, draft_destinations_only: !post.destination_mode || post.draft_destinations_only });
                       onDestinationAdded();
                       setNotice(`Destination draft added for @${account.handle}.`);
                     }))}

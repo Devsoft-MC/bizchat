@@ -99,4 +99,6 @@ psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrat
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/012_meeting_join_url.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/013_verified_account_links.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/014_studio_caption_alignment.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/015_studio_instagram_publishing.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/016_studio_reel_preparations.sql
 ```

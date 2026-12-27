@@ -5,14 +5,17 @@ import { env } from './config/env.js';
 import { firebasePushConfigured, webPushConfigured } from './lib/push-notifications.js';
 import { liveKitConfigured } from './lib/livekit.js';
 import { instagramConfigured } from './lib/instagram.js';
+import { facebookConfigured } from './lib/facebook.js';
 import { startStudioPublisher } from './lib/studio-publisher.js';
+import { startStudioReelPreparer } from './lib/studio-reel-preparer.js';
 import { createRealtimeServer } from './lib/realtime.js';
 
 const app = createApp();
 const server = createServer(app);
 const io = createRealtimeServer(server, pool);
 app.set('io', io);
-const stopPublisher = instagramConfigured() ? startStudioPublisher(pool) : () => {};
+const stopPublisher = instagramConfigured() || facebookConfigured() ? startStudioPublisher(pool) : () => {};
+const stopReelPreparer = instagramConfigured() ? startStudioReelPreparer(pool) : () => {};
 
 server.listen(env.PORT, env.HOST, () => {
   console.log(`Nexochat API listening on http://${env.HOST}:${env.PORT}`);
@@ -20,11 +23,13 @@ server.listen(env.PORT, env.HOST, () => {
   console.log(`Web push notifications: ${webPushConfigured() ? 'configured' : 'disabled (VAPID keys missing)'}`);
   console.log(`LiveKit calling: ${liveKitConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
   console.log(`Automatic Instagram posting: ${instagramConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
+  console.log(`Automatic Facebook posting: ${facebookConfigured() ? 'configured' : 'disabled (credentials missing)'}`);
 });
 
 async function shutdown(signal) {
   console.log(`${signal} received, shutting down`);
   stopPublisher();
+  stopReelPreparer();
   io.close();
   server.close(async () => {
     await closeDatabase();

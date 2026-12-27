@@ -44,19 +44,24 @@ export function decryptToken(value, accountId) {
 }
 
 export function authorizeUrl({ userId, companyId, accountId }) {
+  return metaAuthorizeUrl({ userId, companyId, accountId }, env.STUDIO_INSTAGRAM_CONFIG_ID, env.STUDIO_INSTAGRAM_REDIRECT_URL, 'state');
+}
+
+export function metaAuthorizeUrl({ userId, companyId, accountId }, configId, redirectUri, purpose) {
   const url = new URL('https://www.facebook.com/dialog/oauth');
   url.search = new URLSearchParams({
     client_id: env.STUDIO_META_APP_ID,
-    config_id: env.STUDIO_INSTAGRAM_CONFIG_ID,
-    redirect_uri: env.STUDIO_INSTAGRAM_REDIRECT_URL,
+    config_id: configId,
+    redirect_uri: redirectUri,
     response_type: 'code',
     prompt: 'login',
-    state: sign('state', { userId, companyId, accountId, exp: Date.now() + stateMinutes * 60_000 })
+    state: sign(purpose, { userId, companyId, accountId, exp: Date.now() + stateMinutes * 60_000 })
   }).toString();
   return url.toString();
 }
 
 export const readState = (state) => readSigned('state', state);
+export const readFacebookState = (state) => readSigned('facebook-state', state);
 export const mediaUrl = (destinationId) =>
   `${env.STUDIO_PUBLIC_API_URL.replace(/\/$/, '')}/studio-media/${sign('media', { destinationId, exp: Date.now() + mediaMinutes * 60_000 })}`;
 export const readMediaToken = (token) => readSigned('media', token);
@@ -77,9 +82,9 @@ const transientSubcodes = new Set([2207001, 2207003, 2207027, 2207052]);
 const transientCodes = new Set([1, 2, 4, 17, 32, 613]);
 
 export class InstagramError extends Error {
-  constructor(message, { transient = false, expired = false } = {}) {
+  constructor(message, { transient = false, expired = false, unconfirmed = false, detail, rateLimited = false } = {}) {
     super(message);
-    Object.assign(this, { transient, expired });
+    Object.assign(this, { transient, expired, unconfirmed, detail, rateLimited });
   }
 }
 
@@ -93,8 +98,10 @@ async function call(url, options = {}) {
   try {
     response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(30_000) });
     data = await response.json();
-  } catch {
-    throw new InstagramError('Instagram did not respond.', { transient: true });
+  } catch (error) {
+    const code = error.cause?.code ?? error.name;
+    const detail = /^[A-Z_][A-Z0-9_]{0,63}$/i.test(code) ? code : 'response_error';
+    throw new InstagramError('Instagram did not respond.', { transient: true, unconfirmed: true, detail });
   }
   const error = data?.error;
   if (response.ok && !error && !data?.error_type) return data;
@@ -105,7 +112,10 @@ async function call(url, options = {}) {
     ? 'Instagram did not allow this. Reconnect the account and approve every permission.'
     : `Instagram refused the request${code ? ` (code ${code}${subcode ? `/${subcode}` : ''})` : ''}.`), {
     transient: response.status >= 500 || response.status === 429 || error?.is_transient === true
-      || transientCodes.has(code) || transientSubcodes.has(subcode)
+      || transientCodes.has(code) || transientSubcodes.has(subcode),
+    unconfirmed: response.status >= 500 || !code,
+    rateLimited: response.status === 429 || [4, 17, 32, 613, 80002].includes(code),
+    detail: [response.status, code || 0, subcode || 0].join('/')
   });
 }
 
@@ -159,7 +169,11 @@ export async function containerStatus(token, containerId) {
 }
 
 export async function publishContainer(token, userId, containerId) {
-  return readId((await post(`${userId}/media_publish`, token, { creation_id: containerId })).id);
+  const { id } = await post(`${userId}/media_publish`, token, { creation_id: containerId });
+  if (!/^\d{1,40}$/.test(String(id ?? ''))) {
+    throw new InstagramError('Instagram did not confirm publication.', { transient: true, unconfirmed: true, detail: 'missing_media_id' });
+  }
+  return String(id);
 }
 
 const safeLink = (value) => /^https:\/\/www\.instagram\.com\//.test(String(value ?? '')) ? value : null;
@@ -171,8 +185,9 @@ export async function mediaPermalink(token, mediaId) {
 // Finds a post when Instagram published it but its reply was lost.
 export async function findPublished(token, userId, caption, since) {
   const { data = [] } = await get(`${version}/${userId}/media`, token, { fields: 'id,permalink,caption,timestamp', limit: '10' });
-  const match = data.find((item) => (item.caption ?? '').trim() === caption.trim()
-    && Date.parse(item.timestamp) >= new Date(since).getTime() - 120_000);
+  const matches = data.filter((item) => (item.caption ?? '').trim() === caption.trim()
+    && Date.parse(item.timestamp) >= new Date(since).getTime() - 2_000);
+  const [match] = matches.length === 1 ? matches : [];
   return match ? { id: readId(match.id), permalink: safeLink(match.permalink) } : null;
 }
 

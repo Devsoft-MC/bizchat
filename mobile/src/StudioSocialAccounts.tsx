@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
-  completeStudioInstagramConnection, createStudioSocialAccount, disconnectStudioInstagram, getStudioSocialAccounts, removeStudioSocialAccount,
-  setStudioSocialAccountRole, startStudioInstagramConnection, studioPlatformLabels,
-  type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioSocialAccount,
+  completeStudioPublishingConnection, createStudioSocialAccount, disconnectStudioPublishing, getStudioSocialAccounts, removeStudioSocialAccount,
+  setStudioSocialAccountRole, startStudioPublishingConnection, studioPlatformLabels,
+  type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioPublishingPlatform, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 
@@ -29,26 +29,30 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const [instagramAvailable, setInstagramAvailable] = useState(false);
+  const [available, setAvailable] = useState({ instagram: false, facebook: false });
   const [connectionMessage, setConnectionMessage] = useState('');
 
   useEffect(() => {
-    if (Platform.OS !== 'web' || window.location.pathname !== '/instagram-connect') return;
+    if (Platform.OS !== 'web') return;
+    const provider = window.location.pathname === '/instagram-connect' ? 'instagram'
+      : window.location.pathname === '/facebook-connect' ? 'facebook' : null;
+    if (!provider) return;
+    const label = studioPlatformLabels[provider];
     const { searchParams } = new URL(window.location.href);
     window.history.replaceState(null, '', '/');
     const code = searchParams.get('code');
     const state = searchParams.get('state');
     if (!canManage || searchParams.has('error') || !code || !state) {
-      setConnectionMessage('Instagram authorization did not complete. Start again from the account in Studio.');
+      setConnectionMessage(`${label} authorization did not complete. Start again from the account in Studio.`);
       return;
     }
     setSaving(true);
-    completeStudioInstagramConnection(token, code, state)
+    completeStudioPublishingConnection(token, provider, code, state)
       .then(({ username }) => {
-        setConnectionMessage(`Connected @${username} for automatic publishing.`);
+        setConnectionMessage(`Connected ${provider === 'instagram' ? '@' : ''}${username} for automatic publishing.`);
         setRetry((value) => value + 1);
       })
-      .catch((cause: unknown) => setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to connect Instagram.'))
+      .catch((cause: unknown) => setConnectionMessage(cause instanceof Error ? cause.message : `Unable to connect ${label}.`))
       .finally(() => setSaving(false));
   }, [canManage, token]);
 
@@ -57,10 +61,10 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
     setLoading(true);
     setError('');
     getStudioSocialAccounts(token)
-      .then(({ accounts: items, instagramAvailable: available }) => {
+      .then(({ accounts: items, instagramAvailable, facebookAvailable }) => {
         if (active) {
           setAccounts(items);
-          setInstagramAvailable(Boolean(available));
+          setAvailable({ instagram: Boolean(instagramAvailable), facebook: Boolean(facebookAvailable) });
         }
       })
       .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load social accounts.'); })
@@ -68,27 +72,27 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
     return () => { active = false; };
   }, [token, retry]);
 
-  async function connectInstagram(account: StudioSocialAccount) {
+  async function connectAccount(account: StudioSocialAccount, provider: StudioPublishingPlatform) {
     setSaving(true);
     setConnectionMessage('');
     try {
-      const { url } = await startStudioInstagramConnection(token, account.id);
+      const { url } = await startStudioPublishingConnection(token, account.id, provider);
       window.location.assign(url);
     } catch (cause) {
-      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to start Instagram login.');
+      setConnectionMessage(cause instanceof Error ? cause.message : `Unable to start ${studioPlatformLabels[provider]} login.`);
       setSaving(false);
     }
   }
 
-  async function disconnectInstagram(account: StudioSocialAccount) {
+  async function disconnectAccount(account: StudioSocialAccount, provider: StudioPublishingPlatform) {
     if (!window.confirm(`Disconnect @${account.handle}? Automatic posts require a connection.`)) return;
     setSaving(true);
     try {
-      await disconnectStudioInstagram(token, account.id);
+      await disconnectStudioPublishing(token, account.id, provider);
       setConnectionMessage(`Disconnected @${account.handle}.`);
       setRetry((value) => value + 1);
     } catch (cause) {
-      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to disconnect Instagram.');
+      setConnectionMessage(cause instanceof Error ? cause.message : `Unable to disconnect ${studioPlatformLabels[provider]}.`);
     } finally {
       setSaving(false);
     }
@@ -191,7 +195,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
           <TextInput accessibilityLabel="Account name" value={displayName} onChangeText={setDisplayName} editable={!saving} maxLength={100} style={input} />
           <Text style={[styles.label, { color: theme.text }]}>Handle or page ID</Text>
           <TextInput accessibilityLabel="Handle or page ID" value={handle} onChangeText={setHandle} editable={!saving} maxLength={101}
-            autoCapitalize="none" autoCorrect={false} placeholder="@yourhandle" placeholderTextColor={theme.muted} style={input} />
+            autoCapitalize="none" autoCorrect={false} placeholder={platform === 'facebook' ? 'Numeric Facebook Page ID' : '@yourhandle'} placeholderTextColor={theme.muted} style={input} />
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: saving || !displayName.trim() || !handle.trim() }}
             disabled={saving || !displayName.trim() || !handle.trim()} onPress={() => void addAccount()}
             style={[styles.save, { backgroundColor: theme.accent, opacity: saving || !displayName.trim() || !handle.trim() ? 0.55 : 1 }]}>
@@ -207,23 +211,26 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
         </Pressable>
       ))}</View> : null}
       <View style={[styles.section, wide && styles.accountGrid]}>
-      {visibleAccounts.map((account) => (
+      {visibleAccounts.map((account) => {
+        const provider = account.platform === 'instagram' || account.platform === 'facebook' ? account.platform : null;
+        const label = studioPlatformLabels[account.platform];
+        return (
         <View key={account.id} style={[card, wide && styles.accountColumn]}>
           <Text style={[styles.label, { color: theme.text }]}>{account.display_name}</Text>
           <Text style={{ color: theme.muted }}>{studioPlatformLabels[account.platform]} · @{account.handle}</Text>
           <Text style={{ color: theme.muted }}>
             {account.connection_status === 'connected' ? 'Automatic publishing connected'
-              : account.connection_status === 'expired' ? 'Instagram reconnection required' : 'Manual publishing'}
+              : account.connection_status === 'expired' ? `${label} reconnection required` : 'Manual publishing'}
             {canManage ? ` · ${new Set(account.grants.map(({ userId }) => userId)).size} assigned staff` : ''}
           </Text>
-          {canManage && Platform.OS === 'web' && account.platform === 'instagram' && (instagramAvailable || account.connection_status) ? (
+          {canManage && Platform.OS === 'web' && provider && (available[provider] || account.connection_status) ? (
             <>
-              {instagramAvailable ? <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void connectInstagram(account)} style={styles.action}>
-                <Text style={{ color: theme.accent }}>{account.connection_status ? 'Reconnect Instagram' : 'Connect Instagram'}</Text>
+              {available[provider] ? <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void connectAccount(account, provider)} style={styles.action}>
+                <Text style={{ color: theme.accent }}>{account.connection_status ? `Reconnect ${label}` : `Connect ${label}`}</Text>
               </Pressable> : null}
               {account.connection_status ? (
-                <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void disconnectInstagram(account)} style={styles.action}>
-                  <Text style={{ color: theme.accent }}>Disconnect Instagram</Text>
+                <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => void disconnectAccount(account, provider)} style={styles.action}>
+                  <Text style={{ color: theme.accent }}>Disconnect {label}</Text>
                 </Pressable>
               ) : null}
             </>
@@ -255,7 +262,8 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
             </View>
           </> : null}
         </View>
-      ))}
+        );
+      })}
       </View>
       {canManage && selected ? (
         <View style={card}>

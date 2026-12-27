@@ -86,8 +86,9 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
     return () => { active = false; };
   }, [token, revision, refresh]);
 
-  const hasActivePublishing = items.some(({ status, auto_publish, publish_state, scheduled_at }) =>
-    status === 'approved' && auto_publish && publish_state !== 'failed' && Boolean(scheduled_at));
+  const hasActivePublishing = items.some(({ status, auto_publish, publish_state, scheduled_at, reel_preparation }) =>
+    reel_preparation === 'queued' || reel_preparation === 'preparing'
+    || (status === 'approved' && auto_publish && publish_state !== 'failed' && Boolean(scheduled_at)));
   useEffect(() => {
     if (!hasActivePublishing) return;
     let active = true;
@@ -276,7 +277,7 @@ function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
     <Text style={{ color: theme.text }}>{items.map(({ handle }) => `@${handle}`).join(', ')}</Text>
     <Pressable accessibilityRole="button" disabled={busy} onPress={() => review ? void apply() : setOpen(!open)}
       style={[styles.button, { borderColor: theme.accent }]}>
-      <Text style={{ color: theme.accent }}>{review ? `Approve ${items.length} destinations` : `Schedule ${items.length} Instagram posts`}</Text>
+      <Text style={{ color: theme.accent }}>{review ? `Approve ${items.length} destinations` : `Schedule ${items.length} posts`}</Text>
     </Pressable>
     {open ? <>
       <PostingTimeInput value={input} onChange={setInput} disabled={busy} />
@@ -303,6 +304,12 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
   const reviewable = can('approver') && item.status === 'in_review';
   const publishable = can('publisher') && item.status === 'approved' && item.publish_state !== 'processing';
   const autoScheduled = item.auto_publish && Boolean(item.scheduled_at);
+  const platform = studioPlatformLabels[item.platform];
+  const instagramReel = item.platform === 'instagram' && item.media_type === 'video/mp4';
+  const preparingReel = item.reel_preparation === 'queued' || item.reel_preparation === 'preparing';
+  const format = item.media_type === 'video/mp4' ? (instagramReel ? 'Reel' : 'Video') : 'Photo';
+  const retryTime = item.publish_error && item.publish_state === 'processing' && item.publish_next_at
+    ? dateFormat.format(new Date(item.publish_next_at)) : null;
 
   async function run(action: () => Promise<unknown>, update = true) {
     if (busy) return;
@@ -336,17 +343,27 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
 
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[styles.title, { color: theme.headerText }]}>{item.display_name} · {labels[item.status]}</Text>
-      <Text style={{ color: theme.muted }}>{studioPlatformLabels[item.platform]} · @{item.handle} · {item.media_name}</Text>
+      <Text style={[styles.title, { color: theme.headerText }]}>{item.display_name} · {item.publish_state === 'failed' ? 'Publishing failed' : labels[item.status]}</Text>
+      <Text style={{ color: theme.muted }}>{platform} · {format} · @{item.handle} · {item.media_name}</Text>
       <Text selectable style={{ color: theme.text, textAlign: item.caption_align }}>{item.caption || 'No caption'}</Text>
       {item.review_note ? <Text selectable style={{ color: theme.muted }}>Review note: {item.review_note}</Text> : null}
       {item.scheduled_at ? <Text style={{ color: theme.muted }}>{item.auto_publish ? 'Automatic posting planned for' : 'Planned for'} {dateFormat.format(new Date(item.scheduled_at))}</Text> : null}
-      {item.publish_state === 'processing' ? <Text style={{ color: theme.muted }}>Publishing to Instagram…</Text> : null}
+      {preparingReel ? <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>
+        {autoScheduled ? 'Studio is preparing the Reel. It will publish once the video is ready and the scheduled time has arrived.' : 'Studio is preparing the video for Instagram.'}
+      </Text> : null}
+      {item.reel_preparation === 'ready' && publishable && !autoScheduled ? <Text style={{ color: theme.muted }}>Reel ready to schedule.</Text> : null}
+      {item.reel_error && item.reel_error !== item.publish_error && item.status !== 'published'
+        ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{item.reel_error}</Text> : null}
+      {item.publish_state === 'processing' ? <Text style={{ color: theme.muted }}>{retryTime ? `Next check ${retryTime}`
+        : item.publish_sent ? `Confirming publication on ${platform}…` : item.media_prepared ? `${platform} is preparing the ${format.toLowerCase()}…`
+          : `Uploading to ${platform}…`}</Text> : null}
       {item.publish_error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{item.publish_error}</Text> : null}
-      {item.published_at ? <Text style={{ color: theme.muted }}>Recorded on {dateFormat.format(new Date(item.published_at))}</Text> : null}
+      {item.published_at ? <Text style={{ color: theme.muted }}>{item.status === 'published' ? 'Published' : 'Recorded'} on {dateFormat.format(new Date(item.published_at))}</Text> : null}
       {item.live_url ? <Text selectable style={{ color: theme.accent }}>{item.live_url}</Text> : null}
       {publishable && !item.can_auto_publish && item.platform === 'instagram' ? <Text style={{ color: theme.muted }}>Connect Instagram in Social accounts to schedule automatic posting.</Text> : null}
+      {publishable && item.platform === 'facebook' && item.media_type === 'video/mp4' ? <Text style={{ color: theme.muted }}>Facebook automatic posting supports photos. Use Post now for videos.</Text> : null}
       {publishable && autoScheduled ? <Text style={{ color: theme.muted }}>Cancel the automatic schedule before posting manually.</Text> : null}
+      {publishable && item.publish_state === 'failed' && item.publish_sent ? <Text style={{ color: theme.muted }}>Check the published posts on {platform} before posting manually.</Text> : null}
       <View style={styles.actions}>
         {Platform.OS === 'web' && form !== 'link' ? action('Download media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
         {editable ? action('Edit caption', () => { setForm('caption'); setInput(item.caption); }) : null}
@@ -354,7 +371,7 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
         {reviewable ? action('Approve destination', () => apply({ action: 'approve' }), busy || Boolean(form)) : null}
         {reviewable ? action('Request changes', () => { setForm('note'); setInput(''); }) : null}
         {publishable && !autoScheduled ? action('Post now', () => { setForm('link'); setInput(''); setCopied(false); }, busy || Boolean(form)) : null}
-        {publishable && item.can_auto_publish ? action(autoScheduled ? 'Reschedule post' : 'Schedule post', () => {
+        {publishable && item.can_auto_publish && item.reel_preparation !== 'failed' ? action(autoScheduled ? 'Reschedule post' : 'Schedule post', () => {
           setForm('schedule');
           setInput(item.scheduled_at && Date.parse(item.scheduled_at) > Date.now() ? localInput(new Date(item.scheduled_at)) : '');
         }, busy || Boolean(form)) : null}
@@ -369,7 +386,10 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
               () => void run(async () => { await navigator.clipboard.writeText(item.caption); setCopied(true); }, false)) : null}
             <Text style={{ color: theme.muted }}>Upload the approved media and caption on {studioPlatformLabels[item.platform]}, then paste the published post link.</Text>
           </> : null}
-          {form === 'schedule' ? <PostingTimeInput value={input} onChange={setInput} disabled={busy} /> : <>
+          {form === 'schedule' ? <>
+            <Text style={{ color: theme.muted }}>This will publish as a {format.toLowerCase()} on {platform}.</Text>
+            <PostingTimeInput value={input} onChange={setInput} disabled={busy} />
+          </> : <>
             <Text style={{ color: theme.text }}>{inputLabel}</Text>
             <TextInput accessibilityLabel={inputLabel}
               value={input} onChangeText={setInput} editable={!busy} multiline={form === 'caption' || form === 'note'}

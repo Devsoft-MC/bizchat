@@ -39,6 +39,8 @@ try {
   const otherCompanyId = '11000000-0000-0000-0000-000000000000';
   const callResponses = [];
   let removedStudioAccount = false;
+  let removedStudioDraft = false;
+  let studioDestination;
   page.on('console', (message) => {
     const expectedMockRealtimeFailure = mockAuthenticated && message.text().includes('WebSocket connection');
     if (message.type() === 'error' && !expectedMockRealtimeFailure) browserErrors.push(message.text());
@@ -56,8 +58,10 @@ try {
     let createdMeeting = null;
     const studioAccount = { id: 'test-account', platform: 'instagram', display_name: 'Studio test', handle: 'studio.test',
       grants: [{ userId: user.id, role: 'publisher' }] };
-    const studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
+    studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
+    const studioDraft = { id: 'removable-draft', created_by: user.id, status: 'draft', caption: 'Draft preview',
+      media_name: 'draft-preview.png', media_type: 'image/png', cursor_time: new Date().toISOString() };
     if (mockStudio || mockInstagram) await page.routeWebSocket('**/*', (socket) => socket.close());
     if (!mockLogin) await page.addInitScript(({ tokenKey, companyKey, companyValue }) => {
       window.localStorage.setItem(tokenKey, 'visual-check-token');
@@ -110,11 +114,17 @@ try {
           await route.fulfill({ status: 204 });
           return;
         }
+        if (mockInstagram && method === 'DELETE' && path === `/api/studio/posts/${studioDraft.id}`) {
+          if (route.request().postDataJSON().version !== studioDraft.cursor_time) throw new Error('Draft removal used the wrong version');
+          removedStudioDraft = true;
+          await route.fulfill({ status: 204 });
+          return;
+        }
         const data = {
           '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: false,
             canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
             translationProviders: mockStudioHome ? { openai: false, mayura: false } : null, translationLanguages: {} },
-          '/api/studio/posts': { posts: [], hasMore: false },
+          '/api/studio/posts': { posts: mockInstagram && !removedStudioDraft ? [studioDraft] : [], hasMore: false },
           '/api/studio/social-accounts': { accounts: removedStudioAccount ? [] : [studioAccount], instagramAvailable: mockInstagram },
           '/api/studio/members': { members: [] },
           '/api/studio/post-destinations': { destinations: [studioDestination] },
@@ -246,6 +256,20 @@ try {
     await button('Reschedule post').waitFor();
     await button('Cancel schedule').click();
     await page.getByText('No posts in this period.').waitFor();
+    Object.assign(studioDestination, { media_type: 'video/mp4', media_name: 'preview.mp4', reel_preparation: 'preparing' });
+    await button('Ready to publish').click();
+    await button('Open publication for preview.mp4').click();
+    await page.getByText('Studio is preparing the video for Instagram.', { exact: true }).waitFor();
+    await button('Schedule post').click();
+    await page.getByText('This will publish as a reel on Instagram.', { exact: true }).waitFor();
+    await page.getByLabel('Posting date and time').fill(planned);
+    await button('Confirm schedule').click();
+    await page.getByText('Studio is preparing the Reel. It will publish once the video is ready and the scheduled time has arrived.', { exact: true }).waitFor();
+    if (process.env.BIZCHAT_REEL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_REEL_PREVIEW, fullPage: true });
+    Object.assign(studioDestination, { reel_preparation: 'ready' });
+    await button('Refresh destinations').click();
+    await page.getByText('Studio is preparing the Reel.', { exact: false }).waitFor({ state: 'hidden' });
+    await button('Cancel schedule').click();
     await button('Social accounts').click();
     await button('Remove @studio.test from Studio').click();
     if (process.env.BIZCHAT_REMOVAL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_REMOVAL_PREVIEW, fullPage: true });
@@ -256,8 +280,17 @@ try {
     await page.getByText('Removed @studio.test from Studio.', { exact: true }).waitFor();
     await page.getByText('0 accounts', { exact: true }).waitFor();
     if (!removedStudioAccount) throw new Error('Account removal did not reach the API');
+    await button('My drafts').click();
+    await button('Remove draft').click();
+    if (process.env.BIZCHAT_DRAFT_REMOVAL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_DRAFT_REMOVAL_PREVIEW, fullPage: true });
+    await button('Keep draft').click();
+    if (removedStudioDraft) throw new Error('Canceling removal deleted the draft');
+    await button('Remove draft').click();
+    await button('Confirm removal').click();
+    await page.getByText('Draft removed.', { exact: true }).waitFor();
+    if (!removedStudioDraft) throw new Error('Draft removal did not reach the API');
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
-    console.log('Instagram callback, scheduling, cancellation and account removal passed.');
+    console.log('Instagram callback, scheduling, cancellation, account removal and draft removal passed.');
   } else if (mockStudioHome) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);

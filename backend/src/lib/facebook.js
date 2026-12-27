@@ -1,0 +1,85 @@
+import { env } from '../config/env.js';
+import { mediaUrl, metaAuthorizeUrl } from './instagram.js';
+
+const graph = 'https://graph.facebook.com/v27.0';
+const pageId = /^\d{1,40}$/;
+const postId = /^\d{1,40}(?:_\d{1,40})?$/;
+const publishUnconfirmed = 'Facebook may have received this photo. Check the Page before posting it again.';
+
+export const facebookConfigured = () => Boolean(
+  env.STUDIO_META_APP_ID && env.STUDIO_META_APP_SECRET && env.STUDIO_FACEBOOK_CONFIG_ID && env.STUDIO_SOCIAL_TOKEN_KEY
+);
+
+export const authorizeFacebookUrl = (target) => metaAuthorizeUrl(
+  target, env.STUDIO_FACEBOOK_CONFIG_ID, env.STUDIO_FACEBOOK_REDIRECT_URL, 'facebook-state'
+);
+
+export class FacebookError extends Error {
+  constructor(message, { definite = false, expired = false } = {}) {
+    super(message);
+    this.definite = definite;
+    this.expired = expired;
+  }
+}
+
+async function request(path, { params = {}, token, body } = {}) {
+  let response;
+  let data;
+  try {
+    response = await fetch(`${graph}/${path}?${new URLSearchParams(params)}`, {
+      method: body ? 'POST' : 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body, redirect: 'error', signal: AbortSignal.timeout(30_000),
+    });
+    data = await response.json();
+  } catch {
+    throw new FacebookError(body ? publishUnconfirmed : 'Facebook did not respond.');
+  }
+  if (response.ok && !data?.error) return data;
+  const code = Number(data?.error?.code);
+  const definite = response.status >= 400 && response.status < 500 && Boolean(code);
+  if (body && !definite) throw new FacebookError(publishUnconfirmed);
+  throw new FacebookError(code === 190 ? 'The Facebook Page connection has expired. Reconnect the Page.'
+    : `Facebook refused the request${Number.isInteger(code) ? ` (code ${code})` : ''}. Check the Page and publishing permissions.`,
+  { definite, expired: code === 190 });
+}
+
+export async function connectFacebookPage(code, handle) {
+  const credentials = { client_id: env.STUDIO_META_APP_ID, client_secret: env.STUDIO_META_APP_SECRET };
+  const auth = await request('oauth/access_token', { params: { ...credentials, code, redirect_uri: env.STUDIO_FACEBOOK_REDIRECT_URL } });
+  if (!auth.access_token) throw new FacebookError('Facebook did not return an access token.');
+  const longLived = await request('oauth/access_token', { params: {
+    ...credentials, grant_type: 'fb_exchange_token', fb_exchange_token: auth.access_token,
+  } });
+  if (!longLived.access_token) throw new FacebookError('Facebook did not return a long-lived access token.');
+
+  let after;
+  const seen = new Set();
+  do {
+    const { data = [], paging } = await request('me/accounts', {
+      token: longLived.access_token, params: { fields: 'id,name,username,access_token,tasks', limit: '100', ...(after ? { after } : {}) },
+    });
+    const page = data.find((item) => pageId.test(item.id) && (pageId.test(handle) ? item.id === handle : item.username?.toLowerCase() === handle.toLowerCase()));
+    if (page) {
+      if (!page.access_token || !page.tasks?.some((task) => ['CREATE_CONTENT', 'MANAGE', 'PROFILE_PLUS_CREATE_CONTENT', 'PROFILE_PLUS_FULL_CONTROL'].includes(task))) {
+        throw new FacebookError('Your Facebook account needs permission to create content on this Page.');
+      }
+      return { userId: page.id, username: page.username || page.name || page.id, token: page.access_token };
+    }
+    after = paging?.next ? paging.cursors?.after : undefined;
+    if (seen.has(after)) break;
+    seen.add(after);
+  } while (after);
+  return null;
+}
+
+export async function publishFacebookPhoto({ token, userId, destinationId, caption }) {
+  if (!pageId.test(userId)) throw new FacebookError('Reconnect this Facebook Page before publishing.', { definite: true });
+  const result = await request(`${userId}/photos`, { token, body: new URLSearchParams({
+    url: mediaUrl(destinationId), caption, published: 'true',
+  }) });
+  if (!postId.test(result.post_id) && !pageId.test(result.id)) throw new FacebookError(publishUnconfirmed);
+  const id = postId.test(result.post_id) ? result.post_id : result.id;
+  const permalink = pageId.test(result.id) ? `https://www.facebook.com/photo/?fbid=${result.id}` : `https://www.facebook.com/${id}`;
+  return { id, permalink };
+}

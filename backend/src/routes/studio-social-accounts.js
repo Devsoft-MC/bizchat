@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { instagramConfigured } from '../lib/instagram.js';
+import { facebookConfigured } from '../lib/facebook.js';
 import { validate } from '../middleware/validate.js';
 
 const accountInput = z.object({
@@ -36,7 +37,7 @@ export function addStudioSocialAccountRoutes(router, db, requireAdmin) {
        ORDER BY a.platform, lower(a.display_name), a.id`,
       [id, request.auth.sub, role === 'company_admin']
     );
-    response.json({ accounts: result.rows, instagramAvailable: instagramConfigured() });
+    response.json({ accounts: result.rows, instagramAvailable: instagramConfigured(), facebookAvailable: facebookConfigured() });
   }));
 
   router.post('/social-accounts', requireAdmin, validate(accountInput), asyncHandler(async (request, response) => {

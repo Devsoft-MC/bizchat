@@ -9,7 +9,7 @@ import { validate } from '../middleware/validate.js';
 import { addStudioPostRoutes } from './studio-posts.js';
 import { addStudioAudioRoutes } from './studio-audio.js';
 import { addStudioSocialAccountRoutes } from './studio-social-accounts.js';
-import { addStudioInstagramRoutes } from './studio-instagram.js';
+import { addStudioPublishingConnectionRoutes } from './studio-instagram.js';
 import { addStudioPostDestinationRoutes } from './studio-post-destinations.js';
 
 const enabledSetting = "(c.settings->'studioEnabled' IS NOT DISTINCT FROM 'true'::jsonb)";
@@ -80,7 +80,7 @@ export function createStudioRouter(db) {
   addStudioPostRoutes(router, db);
   addStudioAudioRoutes(router, db, canTranslate);
   addStudioSocialAccountRoutes(router, db, requireRole('company_admin'));
-  addStudioInstagramRoutes(router, db, requireRole('company_admin'));
+  addStudioPublishingConnectionRoutes(router, db, requireRole('company_admin'));
   addStudioPostDestinationRoutes(router, db);
 
   router.get('/companies', requireRole('super_admin'), asyncHandler(async (_request, response) => {

@@ -250,6 +250,7 @@ export const studioPlatformLabels = {
   instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', linkedin: 'LinkedIn', tiktok: 'TikTok', x: 'X',
 } as const;
 export type StudioPlatform = keyof typeof studioPlatformLabels;
+export type StudioPublishingPlatform = 'instagram' | 'facebook';
 export type StudioSocialAccount = {
   id: string;
   platform: StudioPlatform;
@@ -260,21 +261,21 @@ export type StudioSocialAccount = {
 };
 
 export function getStudioSocialAccounts(token: string) {
-  return apiRequest<{ accounts: StudioSocialAccount[]; instagramAvailable?: boolean }>('/studio/social-accounts', {}, token);
+  return apiRequest<{ accounts: StudioSocialAccount[]; instagramAvailable?: boolean; facebookAvailable?: boolean }>('/studio/social-accounts', {}, token);
 }
 
-export function startStudioInstagramConnection(token: string, accountId: string) {
-  return apiRequest<{ url: string }>(`/studio/social-accounts/${accountId}/instagram/connect`, { method: 'POST' }, token);
+export function startStudioPublishingConnection(token: string, accountId: string, platform: StudioPublishingPlatform) {
+  return apiRequest<{ url: string }>(`/studio/social-accounts/${accountId}/${platform}/connect`, { method: 'POST' }, token);
 }
 
-export function completeStudioInstagramConnection(token: string, code: string, state: string) {
-  return apiRequest<{ username: string }>('/studio/instagram/complete', {
+export function completeStudioPublishingConnection(token: string, platform: StudioPublishingPlatform, code: string, state: string) {
+  return apiRequest<{ username: string }>(`/studio/${platform}/complete`, {
     method: 'POST', body: JSON.stringify({ code, state }),
   }, token);
 }
 
-export function disconnectStudioInstagram(token: string, accountId: string) {
-  return apiRequest<void>(`/studio/social-accounts/${accountId}/instagram`, { method: 'DELETE' }, token);
+export function disconnectStudioPublishing(token: string, accountId: string, platform: StudioPublishingPlatform) {
+  return apiRequest<void>(`/studio/social-accounts/${accountId}/${platform}`, { method: 'DELETE' }, token);
 }
 
 export function createStudioSocialAccount(token: string, input: { platform: StudioPlatform; displayName: string; handle: string }) {
@@ -339,6 +340,7 @@ export type StudioPost = {
   review_note: string | null;
   cursor_time: string;
   destination_mode?: boolean;
+  draft_destinations_only?: boolean;
 };
 
 export type StudioPostDestination = {
@@ -366,6 +368,11 @@ export type StudioPostDestination = {
   can_auto_publish?: boolean;
   publish_state?: 'processing' | 'failed' | null;
   publish_error?: string | null;
+  publish_next_at?: string | null;
+  media_prepared?: boolean;
+  publish_sent?: boolean;
+  reel_preparation?: 'queued' | 'preparing' | 'ready' | 'failed' | null;
+  reel_error?: string | null;
 };
 
 export type StudioDestinationAction =
@@ -450,6 +457,12 @@ export async function loadStudioMedia(token: string, id: string, signal: AbortSi
 
 export function submitStudioPost(token: string, id: string) {
   return apiRequest<{ post: StudioPost }>(`/studio/posts/${id}/submit`, { method: 'POST' }, token);
+}
+
+export function removeStudioDraft(token: string, post: StudioPost) {
+  return apiRequest<void>(`/studio/posts/${post.id}`, {
+    method: 'DELETE', body: JSON.stringify({ version: post.cursor_time }),
+  }, token);
 }
 
 export function reviewStudioPost(token: string, post: StudioPost, decision: 'approved' | 'changes_requested', note?: string) {

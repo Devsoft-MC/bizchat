@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
-import { instagramConfigured, instagramProblem } from '../lib/instagram.js';
+import { instagramConfigured, instagramJpeg, instagramProblem } from '../lib/instagram.js';
+import { readReelSource, ReelPreparationError } from '../lib/instagram-reel.js';
+import { facebookConfigured } from '../lib/facebook.js';
 import { validate } from '../middleware/validate.js';
 
 const destinationParams = z.object({ destinationId: z.string().uuid() });
@@ -43,7 +45,8 @@ const idle = "d.publish_state IS DISTINCT FROM 'processing'";
 const resetPublishing = 'publish_state = NULL, publish_error = NULL, publish_attempts = 0, publish_next_at = NULL';
 const connected = `EXISTS (
   SELECT 1 FROM studio_social_connections s JOIN studio_social_accounts sa ON sa.company_id = s.company_id AND sa.id = s.account_id
-  WHERE s.company_id = d.company_id AND s.account_id = d.account_id AND s.status = 'connected' AND sa.platform = 'instagram'
+  WHERE s.company_id = d.company_id AND s.account_id = d.account_id AND s.status = 'connected'
+    AND (sa.platform = 'instagram' OR (sa.platform = 'facebook' AND d.publish_sent_at IS NULL))
     AND s.provider_config_id IS NOT NULL AND (s.expires_at IS NULL OR s.expires_at > now())
 )`;
 
@@ -78,21 +81,53 @@ function requireEnabledStudio(request, _response, next) {
 }
 
 export function addStudioPostDestinationRoutes(router, db) {
-  // Catches anything Instagram would refuse while someone is still there to fix it. `target` is company, post or destination,
-  // user, administrator, role.
+  // Validate the media and connection before a publisher can save an automatic schedule.
   async function checkAutoPublish(target, column, ids) {
-    if (!instagramConfigured()) throw new AppError(503, 'instagram_unconfigured', 'Automatic Instagram posting is not set up on this server yet');
     const { rows } = await db.query(
-      `SELECT d.caption, p.media_type, CASE WHEN p.media_type <> 'video/mp4' THEN p.media END AS media, ${connected} AS connected
+      `SELECT d.post_id, d.caption, p.media_type, a.platform, d.publish_sent_at, (r.media IS NOT NULL) AS reel_ready,
+              r.error AS reel_error, ${connected} AS connected
        FROM studio_post_destinations d JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
+       JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
+       LEFT JOIN studio_reel_preparations r ON r.company_id = p.company_id AND r.post_id = p.id
        WHERE d.company_id = $1 AND d.${column} = $2 AND ${permission} AND d.status = 'approved'
          AND ($6::uuid[] IS NULL OR d.id = ANY($6::uuid[]))`,
       [...target, ids]
     );
-    if (rows.some((row) => !row.connected)) throw new AppError(409, 'instagram_not_connected', 'Connect each Instagram account before posting automatically');
-    for (const { caption: copy, media_type: mediaType, media } of rows) {
-      const problem = await instagramProblem({ caption: copy, mediaType, media });
-      if (problem) throw new AppError(400, 'instagram_rejected', problem);
+    // Both the individual and batch routes operate on one source post.
+    let media;
+    for (const row of rows) {
+      const { platform, caption: copy, media_type: mediaType } = row;
+      const label = platform === 'facebook' ? 'Facebook' : 'Instagram';
+      if (!['facebook', 'instagram'].includes(platform)) throw new AppError(400, 'unsupported_destination', 'This platform currently supports manual posting only.');
+      if (!(platform === 'facebook' ? facebookConfigured() : instagramConfigured())) {
+        throw new AppError(503, `${platform}_unconfigured`, `Automatic ${label} posting is not set up on this server yet`);
+      }
+      if (platform === 'facebook' && row.publish_sent_at) {
+        throw new AppError(409, 'facebook_publish_unconfirmed', 'Check the Facebook Page before posting again. Facebook may already have received the photo.');
+      }
+      if (!row.connected) throw new AppError(409, `${platform}_not_connected`, `Connect the ${label} account before posting automatically`);
+      if (row.reel_error) throw new AppError(400, 'instagram_rejected', row.reel_error);
+      if (!media && (mediaType !== 'video/mp4' || (platform === 'instagram' && !row.reel_ready))) {
+        const { rows: [source] } = await db.query('SELECT media FROM studio_posts WHERE company_id = $1 AND id = $2', [target[0], row.post_id]);
+        if (!source) throw notFound('Studio post not found');
+        media = source.media;
+      }
+      if (platform === 'instagram') {
+        if (mediaType === 'video/mp4' && !row.reel_ready) {
+          try {
+            readReelSource(media);
+          } catch (error) {
+            if (!(error instanceof ReelPreparationError)) throw error;
+            throw new AppError(400, 'instagram_rejected', error.message);
+          }
+        }
+        const problem = await instagramProblem({ caption: copy, mediaType, media });
+        if (problem) throw new AppError(400, 'instagram_rejected', problem);
+      } else {
+        if (mediaType === 'video/mp4') throw new AppError(400, 'facebook_rejected', 'Facebook automatic posting currently supports photos. Post videos manually.');
+        const photo = await instagramJpeg(media).catch(() => null);
+        if (!photo || photo.length > 10_000_000) throw new AppError(400, 'facebook_rejected', 'Upload a readable photo that is under 10 MB after conversion.');
+      }
     }
   }
 
@@ -104,8 +139,15 @@ export function addStudioPostDestinationRoutes(router, db) {
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
       `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url,
-              d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error,
-              ($4::boolean AND ${connected}) AS can_auto_publish, p.caption AS source_caption, p.caption_align, p.created_by,
+              d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error, d.publish_next_at,
+              (d.publish_container_id IS NOT NULL) AS media_prepared, (d.publish_sent_at IS NOT NULL) AS publish_sent,
+              CASE WHEN a.platform = 'instagram' AND p.media_type = 'video/mp4' THEN
+                CASE WHEN r.media IS NOT NULL THEN 'ready' WHEN r.error IS NOT NULL THEN 'failed'
+                  WHEN r.lease_until > clock_timestamp() THEN 'preparing'
+                  WHEN d.status IN ('in_review', 'approved') THEN 'queued' END
+              END AS reel_preparation, r.error AS reel_error,
+              ((a.platform = 'instagram' AND $4::boolean OR a.platform = 'facebook' AND $5::boolean AND p.media_type <> 'video/mp4')
+                AND ${connected}) AS can_auto_publish, p.caption AS source_caption, p.caption_align, p.created_by,
               d.updated_at,
               ($3::boolean OR EXISTS (
                 SELECT 1 FROM studio_social_account_roles reviewer
@@ -116,9 +158,10 @@ export function addStudioPostDestinationRoutes(router, db) {
        FROM studio_post_destinations d
        JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
        JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
+       LEFT JOIN studio_reel_preparations r ON r.company_id = p.company_id AND r.post_id = p.id AND a.platform = 'instagram'
        WHERE d.company_id = $1 AND ${canRead}
        ORDER BY d.updated_at DESC, d.id DESC`,
-      [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', instagramConfigured()]
+      [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', instagramConfigured(), facebookConfigured()]
     );
     response.json({ destinations: rows });
   }));
