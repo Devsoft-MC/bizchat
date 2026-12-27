@@ -551,9 +551,14 @@ export async function downloadStudioDestinationMedia(token: string, destination:
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-export function getStudioPosts(token: string, before?: StudioPost) {
-  const query = before ? `?before=${encodeURIComponent(before.cursor_time)}&beforeId=${encodeURIComponent(before.id)}` : '';
-  return apiRequest<{ posts: StudioPost[]; hasMore: boolean }>(`/studio/posts${query}`, {}, token);
+export function getStudioPosts(token: string, before?: StudioPost, view?: 'create') {
+  const query = new URLSearchParams();
+  if (before) {
+    query.set('before', before.cursor_time);
+    query.set('beforeId', before.id);
+  }
+  if (view) query.set('view', view);
+  return apiRequest<{ posts: StudioPost[]; hasMore: boolean }>(`/studio/posts${query.size ? `?${query}` : ''}`, {}, token);
 }
 
 export async function saveStudioPost(token: string, caption: string, align: CaptionAlign, file?: File, id?: string, destinationBatch?: {

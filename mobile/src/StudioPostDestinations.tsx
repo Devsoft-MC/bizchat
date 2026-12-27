@@ -138,10 +138,12 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   }
   const accountItems = items.filter((item) => !accountId || item.account_id === accountId);
   const visible = accountItems.filter((item) => {
+    const published = item.status === 'published_manually' || item.status === 'published';
+    if (section === 'create') return !published;
     if (view === 'Needs review') return item.status === 'in_review';
     if (view === 'Ready to publish') return item.status === 'approved' && !item.scheduled_at;
     if (view === 'Scheduled') return item.status === 'approved' && Boolean(item.scheduled_at);
-    if (view === 'Publication history') return item.status === 'published_manually' || item.status === 'published';
+    if (view === 'Publication history') return published;
     return true;
   });
   if (view === 'Scheduled') visible.sort((a, b) => Date.parse(a.scheduled_at!) - Date.parse(b.scheduled_at!));

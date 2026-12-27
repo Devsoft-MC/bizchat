@@ -11,7 +11,11 @@ const captionInput = z.object({
   align: z.enum(['left', 'center', 'right', 'justify']).nullable()
 });
 const postParams = z.object({ postId: z.string().uuid() });
-const cursorInput = z.object({ before: z.string().datetime({ offset: true }).optional(), beforeId: z.string().uuid().optional() })
+const cursorInput = z.object({
+  before: z.string().datetime({ offset: true }).optional(),
+  beforeId: z.string().uuid().optional(),
+  view: z.literal('create').optional()
+})
   .refine(({ before, beforeId }) => Boolean(before) === Boolean(beforeId), 'Both pagination fields are required');
 const postVersion = z.string().datetime({ offset: true });
 const removeDraftInput = z.object({ version: postVersion });
@@ -143,16 +147,22 @@ export function addStudioPostRoutes(router, db) {
   router.get('/posts', canRead, asyncHandler(async (request, response) => {
     const cursor = cursorInput.safeParse(request.query);
     if (!cursor.success) throw new AppError(400, 'invalid_cursor', 'Invalid Studio posts page');
-    const { before, beforeId } = cursor.data;
+    const { before, beforeId, view } = cursor.data;
     const { rows } = await db.query(
       `SELECT ${fields}, NOT EXISTS (
          SELECT 1 FROM studio_post_destinations d WHERE d.company_id = studio_posts.company_id
            AND d.post_id = studio_posts.id AND NOT (${draftDestination})
        ) AS draft_destinations_only FROM studio_posts WHERE company_id = $1
          AND (NOT destination_mode OR created_by = $4 OR $5::boolean)
+         AND NOT ($6::boolean AND destination_mode
+           AND EXISTS (SELECT 1 FROM studio_post_destinations d
+             WHERE d.company_id = studio_posts.company_id AND d.post_id = studio_posts.id)
+           AND NOT EXISTS (SELECT 1 FROM studio_post_destinations d
+             WHERE d.company_id = studio_posts.company_id AND d.post_id = studio_posts.id
+               AND d.status NOT IN ('published', 'published_manually')))
          AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::uuid))
        ORDER BY updated_at DESC, id DESC LIMIT 21`,
-      [request.studio.id, before ?? null, beforeId ?? null, request.auth.sub, request.studio.role === 'company_admin']
+      [request.studio.id, before ?? null, beforeId ?? null, request.auth.sub, request.studio.role === 'company_admin', view === 'create']
     );
     response.json({ posts: rows.slice(0, 20), hasMore: rows.length > 20 });
   }));

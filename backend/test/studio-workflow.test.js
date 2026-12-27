@@ -162,6 +162,8 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const untouched = destinations.find((item) => item.id === secondId);
   assert.equal(untouched.status, 'draft');
   assert.equal(untouched.scheduled_at, null);
+  const { body: mixedCreate } = await api(admin, 'get', '/posts?view=create').expect(200);
+  assert.ok(mixedCreate.posts.some(({ id: postId }) => postId === post.id));
   const secondPath = `/post-destinations/${secondId}`;
   const secondAction = (actor, action, version, extra = {}) => api(actor, 'patch', secondPath).send({ action, version, ...extra });
   await secondAction(admin, 'submit', 1).expect(200);
@@ -393,6 +395,10 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const automatic = history.destinations.find((item) => item.id === automaticId);
   assert.equal(automatic.status, 'published');
   assert.equal(automatic.live_url, 'https://www.instagram.com/reel/test/');
+  const { body: createList } = await api(admin, 'get', '/posts?view=create').expect(200);
+  assert.ok(!createList.posts.some(({ id: postId }) => postId === automaticPost.id));
+  const { body: allPosts } = await api(admin, 'get', '/posts').expect(200);
+  assert.ok(allPosts.posts.some(({ id: postId }) => postId === automaticPost.id));
   assert.equal(publishCalls, 1);
   meta.mock.restore();
   const removePath = `/social-accounts/${account.id}`;

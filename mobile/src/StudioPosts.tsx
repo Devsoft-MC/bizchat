@@ -67,13 +67,13 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     let active = true;
-    getStudioPosts(token).then((page) => {
+    getStudioPosts(token, undefined, reviewOnly ? undefined : 'create').then((page) => {
       if (active) { setPosts(page.posts); setHasMore(page.hasMore); }
     }).catch((cause) => {
       if (active) setError(cause instanceof Error ? cause.message : 'Unable to load Studio posts.');
     }).finally(() => { if (active) setPending(false); });
     return () => { active = false; };
-  }, [token]);
+  }, [token, reviewOnly]);
 
   useEffect(() => {
     if (!editorOpen || Platform.OS !== 'web') return;
@@ -112,7 +112,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   }
 
   async function loadPage(before?: StudioPost) {
-    const page = await getStudioPosts(token, before);
+    const page = await getStudioPosts(token, before, reviewOnly ? undefined : 'create');
     if (!before) { setReview(null); setPreview(null); setConfirmRemoval(null); }
     setPosts((previous) => before ? [...previous, ...page.posts.filter((post) => !previous.some(({ id }) => id === post.id))] : page.posts);
     setHasMore(page.hasMore);

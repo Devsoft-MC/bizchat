@@ -123,7 +123,7 @@ try {
         const data = {
           '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: false,
             canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
-            translationProviders: mockStudioHome ? { openai: false, mayura: false } : null, translationLanguages: {} },
+            translationProviders: mockStudio ? { openai: false, mayura: false } : null, translationLanguages: {} },
           '/api/studio/posts': { posts: mockInstagram && !removedStudioDraft ? [studioDraft] : [], hasMore: false },
           '/api/studio/social-accounts': { accounts: removedStudioAccount ? [] : [studioAccount], instagramAvailable: mockInstagram },
           '/api/studio/members': { members: [] },
@@ -377,6 +377,15 @@ try {
     await button('Publication history').click();
     await button('Open publication for preview.png').click();
     await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
+    const createPosts = page.waitForRequest((req) => {
+      const url = new URL(req.url());
+      return url.pathname === '/api/studio/posts' && url.searchParams.get('view') === 'create';
+    });
+    await button('Posts').click();
+    await createPosts;
+    await page.getByText('No Studio posts yet.', { exact: true }).waitFor();
+    await page.getByText('No destinations in this view.', { exact: true }).waitFor();
+    if (process.env.BIZCHAT_CREATE_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_CREATE_PREVIEW, fullPage: true });
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Studio manual posting and publication history passed.');
   } else if (mockIncomingCall) {
