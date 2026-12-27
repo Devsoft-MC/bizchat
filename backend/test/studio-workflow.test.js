@@ -35,6 +35,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   process.env.STUDIO_META_APP_SECRET = 'test-only';
   process.env.STUDIO_INSTAGRAM_CONFIG_ID = '456';
   process.env.STUDIO_FACEBOOK_CONFIG_ID = '457';
+  process.env.STUDIO_META_ADS_CONFIG_ID = '458';
   process.env.STUDIO_SOCIAL_TOKEN_KEY = '12'.repeat(32);
   const { createApp } = await import('../src/app.js');
   const { publishDue } = await import('../src/lib/studio-publisher.js');
@@ -161,6 +162,37 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const untouched = destinations.find((item) => item.id === secondId);
   assert.equal(untouched.status, 'draft');
   assert.equal(untouched.scheduled_at, null);
+  const secondPath = `/post-destinations/${secondId}`;
+  const secondAction = (actor, action, version, extra = {}) => api(actor, 'patch', secondPath).send({ action, version, ...extra });
+  await secondAction(admin, 'submit', 1).expect(200);
+  await secondAction(admin, 'approve', 2).expect(200);
+  await secondAction(editor, 'set_promotion_mode', 3, { promotionMode: 'paid' }).expect(404);
+  await secondAction(admin, 'set_promotion_mode', 2, { promotionMode: 'paid' }).expect(409);
+  await secondAction(admin, 'set_promotion_mode', 3, { promotionMode: 'paid' }).expect(200);
+  const paidDestination = (await api(admin, 'get', '/post-destinations').expect(200)).body.destinations
+    .find(({ id: destinationId }) => destinationId === secondId);
+  assert.equal(paidDestination.promotion_mode, 'paid');
+  const campaignStart = new Date(Date.now() + 86_400_000).toISOString();
+  const campaignEnd = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  const briefPath = `${secondPath}/paid-promotion`;
+  const brief = {
+    version: 4, objective: 'awareness', countryCode: 'IN', areaName: 'Bengaluru', radiusKm: 15,
+    budgetMinor: 250000, currency: 'INR', callToAction: 'learn_more', startsAt: campaignStart, endsAt: campaignEnd,
+  };
+  await api(editor, 'put', briefPath).send(brief).expect(404);
+  const { body: savedBrief } = await api(admin, 'put', briefPath).send(brief).expect(200);
+  assert.equal(savedBrief.status, 'draft');
+  assert.equal(savedBrief.version, 5);
+  assert.equal(savedBrief.brief.area_name, 'Bengaluru');
+  assert.equal(savedBrief.brief.budget_minor, '250000');
+  await api(admin, 'put', briefPath).send(brief).expect(409);
+  const { body: loadedBrief } = await api(admin, 'get', briefPath).expect(200);
+  assert.equal(loadedBrief.brief.country_code, 'IN');
+  assert.equal(loadedBrief.version, 5);
+  await secondAction(admin, 'schedule', 5, { scheduledAt }).expect(409);
+  await secondAction(admin, 'publish_manually', 5, { liveUrl: 'https://example.com/paid-post' }).expect(409);
+  await secondAction(admin, 'set_promotion_mode', 5, { promotionMode: 'organic' }).expect(200);
+  await secondAction(admin, 'schedule', 6, { scheduledAt }).expect(200);
 
   const batch = {
     submit: true,
@@ -411,4 +443,152 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.deepEqual(publishedPhoto, { status: 'published', live_url: 'https://www.facebook.com/photo/?fbid=302' });
   assert.equal(facebookPublishCalls, 1);
   facebookMeta.mock.restore();
+
+  await api(editor, 'get', '/meta-ads').expect(403);
+  await api(outsider, 'get', '/meta-ads').expect(200, {
+    configured: true,
+    connection: { connected: false, expired: false, permissions: [], expiresAt: null, connectedAt: null },
+    accounts: [],
+  });
+  const { body: adsAuthorization } = await api(admin, 'post', '/meta-ads/connect').expect(200);
+  const adsLogin = new URL(adsAuthorization.url);
+  assert.equal(adsLogin.searchParams.get('config_id'), '458');
+  assert.match(adsLogin.searchParams.get('scope'), /ads_management/);
+  assert.match(adsLogin.searchParams.get('scope'), /ads_read/);
+  await api(outsider, 'post', '/meta-ads/complete')
+    .send({ code: 'code', state: adsLogin.searchParams.get('state') }).expect(400);
+  let grantAds = false;
+  let refreshed = false;
+  const adsMeta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
+    const url = new URL(resource);
+    assert.equal(url.origin, 'https://graph.facebook.com');
+    switch (url.pathname) {
+      case '/v27.0/oauth/access_token':
+        return Response.json({ access_token: url.searchParams.has('code') ? 'mock-short-token' : 'mock-long-token', expires_in: 3600 });
+      case '/v27.0/me/permissions':
+        return Response.json({ data: [
+          { permission: 'ads_management', status: grantAds ? 'granted' : 'declined' },
+          { permission: 'ads_read', status: 'granted' },
+        ] });
+      case '/v27.0/me/adaccounts':
+        return Response.json({ data: refreshed ? [
+          { id: 'act_503', name: 'New account', account_status: 1, currency: 'CAD', timezone_name: 'America/Toronto' },
+        ] : [
+          { id: 'act_501', name: 'Active account', account_status: 1, currency: 'INR', timezone_name: 'America/New_York', business: { id: '601', name: 'Test Business' } },
+          { id: 'act_502', name: 'Restricted account', account_status: 2, currency: 'USD' },
+        ] });
+      case '/v27.0/search':
+        assert.equal(options.method ?? 'GET', 'GET');
+        assert.equal(url.searchParams.get('type'), 'adgeolocation');
+        assert.equal(url.searchParams.get('country_code'), 'IN');
+        assert.deepEqual(JSON.parse(url.searchParams.get('location_types')), ['city', 'region']);
+        assert.equal(url.searchParams.get('q'), 'Bengaluru');
+        assert.equal(url.searchParams.has('access_token'), false);
+        assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
+        return Response.json({ data: [
+          { key: '12345', name: 'Bengaluru', type: 'city', country_code: 'IN', country_name: 'India', region: 'Karnataka' },
+          { key: '777', name: 'Bengaluru', type: 'city', country_code: 'US', country_name: 'United States', region: 'California' },
+          { key: 'zip', name: 'Bengaluru', type: 'zip', country_code: 'IN', country_name: 'India' },
+        ] });
+      case '/v27.0/me':
+        return Response.json({ id: '401' });
+      default:
+        throw new Error(`Unexpected Meta Ads path ${url.pathname}`);
+    }
+  });
+  const completeAds = (code) => api(admin, 'post', '/meta-ads/complete')
+    .send({ code, state: adsLogin.searchParams.get('state') });
+  const denied = await completeAds('denied').expect(502);
+  assert.match(denied.body.error.message, /ads_management/);
+  grantAds = true;
+  await completeAds('approved').expect(200, { connected: true, accountsFound: 2, permissions: ['ads_management', 'ads_read'] });
+  assert.equal(adsMeta.mock.callCount(), 8);
+  const { rows: [adsConnection] } = await db.query(
+    'SELECT company_id, token_encrypted, permissions FROM studio_meta_ads_connections WHERE company_id = $1', [company.id]);
+  assert.notEqual(adsConnection.token_encrypted, 'mock-long-token');
+  assert.deepEqual(adsConnection.permissions.sort(), ['ads_management', 'ads_read']);
+  const { decryptToken } = await import('../src/lib/instagram.js');
+  assert.equal(decryptToken(adsConnection.token_encrypted, company.id), 'mock-long-token');
+  assert.throws(() => decryptToken(adsConnection.token_encrypted, otherCompany.id));
+  const adsState = (await api(admin, 'get', '/meta-ads').expect(200)).body;
+  assert.equal(adsState.accounts.length, 2);
+  assert.equal(adsState.accounts.find(({ ad_account_id }) => ad_account_id === '501').business_name, 'Test Business');
+  await api(admin, 'put', '/meta-ads/accounts/502').send({ selected: true }).expect(404);
+  await api(outsider, 'put', '/meta-ads/accounts/501').send({ selected: true }).expect(404);
+  await api(admin, 'put', '/meta-ads/accounts/501').send({ selected: true }).expect(200, { ad_account_id: '501', selected: true });
+  const { body: { post: targetingPost } } = await upload(clip).expect(201);
+  const { body: { id: targetingDestinationId } } = await api(admin, 'post', '/post-destinations')
+    .send({ postId: targetingPost.id, accountId: second.id, caption: 'Area-targeted draft' }).expect(201);
+  const targetingPath = `/post-destinations/${targetingDestinationId}`;
+  await api(admin, 'patch', targetingPath).send({ action: 'submit', version: 1 }).expect(200);
+  await api(admin, 'patch', targetingPath).send({ action: 'approve', version: 2 }).expect(200);
+  await api(admin, 'patch', targetingPath).send({ action: 'set_promotion_mode', promotionMode: 'paid', version: 3 }).expect(200);
+  const locationPath = `${targetingPath}/paid-promotion/locations`;
+  await api(outsider, 'post', locationPath).send({ adAccountId: '501', countryCode: 'IN', query: 'Bengaluru' }).expect(404);
+  await api(admin, 'post', locationPath).send({ adAccountId: '502', countryCode: 'IN', query: 'Bengaluru' }).expect(404);
+  const eligibleAccounts = await api(admin, 'get', `${targetingPath}/paid-promotion/accounts`).expect(200);
+  assert.deepEqual(eligibleAccounts.body.accounts.map(({ ad_account_id }) => ad_account_id), ['501']);
+  const locations = await api(admin, 'post', locationPath)
+    .send({ adAccountId: '501', countryCode: 'IN', query: 'Bengaluru' }).expect(200);
+  assert.deepEqual(locations.body.locations, [{ key: '12345', type: 'city', name: 'Bengaluru', countryCode: 'IN', countryName: 'India', region: 'Karnataka' }]);
+  const locationBrief = {
+    version: 4, objective: 'awareness', countryCode: 'IN', areaName: 'Bengaluru', radiusKm: 15,
+    budgetMinor: 250000, currency: 'INR', callToAction: 'learn_more', startsAt: campaignStart, endsAt: campaignEnd,
+    adAccountId: '501', locationKey: 'fake-key', locationType: 'city', locationName: 'Bengaluru',
+    locationCountryCode: 'IN', locationCountryName: 'India', locationRegion: 'Karnataka',
+  };
+  await api(editor, 'put', `${targetingPath}/paid-promotion`).send(locationBrief).expect(404);
+  await api(admin, 'put', `${targetingPath}/paid-promotion`).send(locationBrief).expect(409);
+  locationBrief.locationKey = '12345';
+  const savedTarget = await api(admin, 'put', `${targetingPath}/paid-promotion`).send(locationBrief).expect(200);
+  assert.equal(savedTarget.body.brief.ad_account_id, '501');
+  assert.equal(savedTarget.body.brief.location_key, '12345');
+  assert.equal(savedTarget.body.brief.location_region, 'Karnataka');
+  const approvalPath = `${targetingPath}/paid-promotion/approve`;
+  await api(editor, 'post', approvalPath).send({ version: 5, confirm: true }).expect(403);
+  const { body: firstApproval } = await api(admin, 'post', approvalPath).send({ version: 5, confirm: true }).expect(201);
+  assert.equal(firstApproval.approval.approved_version, 5);
+  assert.equal(firstApproval.approval.snapshot.budgetMinor, '250000');
+  assert.equal(firstApproval.approval.snapshot.adAccountId, '501');
+  assert.equal(firstApproval.approval.snapshot.locationKey, '12345');
+  const { body: repeatedApproval } = await api(admin, 'post', approvalPath).send({ version: 5, confirm: true }).expect(200);
+  assert.equal(repeatedApproval.approval.id, firstApproval.approval.id);
+  locationBrief.version = 5;
+  const editedAfterApproval = await api(admin, 'put', `${targetingPath}/paid-promotion`).send(locationBrief).expect(200);
+  assert.equal(editedAfterApproval.body.version, 6);
+  assert.equal((await api(admin, 'get', `${targetingPath}/paid-promotion`).expect(200)).body.approval, null);
+  const { body: secondApproval } = await api(admin, 'post', approvalPath).send({ version: 6, confirm: true }).expect(201);
+  assert.notEqual(secondApproval.approval.id, firstApproval.approval.id);
+  await api(admin, 'post', `${targetingPath}/paid-promotion/revoke-approval`)
+    .send({ reason: 'Budget plan changed before review.' }).expect(200);
+  await api(editor, 'post', `${targetingPath}/paid-promotion/revoke-approval`)
+    .send({ reason: 'Unauthorized revoke test.' }).expect(403);
+  await api(admin, 'post', approvalPath).send({ version: 6, confirm: true }).expect(409);
+  const { rows: approvalRows } = await db.query(
+    'SELECT approved_version, approved_snapshot, revoked_at FROM studio_paid_promotion_approvals WHERE company_id = $1 AND destination_id = $2 ORDER BY approved_version',
+    [company.id, targetingDestinationId]);
+  assert.equal(approvalRows.length, 2);
+  assert.equal(approvalRows[0].approved_version, 5);
+  assert.equal(approvalRows[1].approved_version, 6);
+  assert.ok(approvalRows[1].revoked_at);
+  await db.query('SAVEPOINT approval_snapshot_immutability');
+  await assert.rejects(db.query(
+    `UPDATE studio_paid_promotion_approvals SET approved_snapshot = '{"budgetMinor":"1"}'::jsonb
+     WHERE company_id = $1 AND destination_id = $2 AND approved_version = 5`,
+    [company.id, targetingDestinationId]
+  ), /Paid promotion approval snapshot is immutable/);
+  await db.query('ROLLBACK TO SAVEPOINT approval_snapshot_immutability');
+  await db.query('RELEASE SAVEPOINT approval_snapshot_immutability');
+  assert.equal(adsMeta.mock.callCount(), 12);
+  refreshed = true;
+  await api(admin, 'post', '/meta-ads/refresh').expect(200, { accountsFound: 1 });
+  const refreshedState = (await api(admin, 'get', '/meta-ads').expect(200)).body;
+  assert.equal(refreshedState.accounts.find(({ ad_account_id }) => ad_account_id === '501').selected, false);
+  assert.equal(refreshedState.accounts.find(({ ad_account_id }) => ad_account_id === '501').last_seen_at, null);
+  assert.equal(refreshedState.accounts.find(({ ad_account_id }) => ad_account_id === '503').currency, 'CAD');
+  await api(admin, 'delete', '/meta-ads').expect(204);
+  assert.equal((await db.query('SELECT company_id FROM studio_meta_ads_connections WHERE company_id = $1', [company.id])).rowCount, 0);
+  assert.equal((await api(admin, 'get', '/meta-ads').expect(200)).body.accounts.length, 0);
+  assert.equal(adsMeta.mock.callCount(), 13);
+  adsMeta.mock.restore();
 });

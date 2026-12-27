@@ -47,21 +47,24 @@ export function authorizeUrl({ userId, companyId, accountId }) {
   return metaAuthorizeUrl({ userId, companyId, accountId }, env.STUDIO_INSTAGRAM_CONFIG_ID, env.STUDIO_INSTAGRAM_REDIRECT_URL, 'state');
 }
 
-export function metaAuthorizeUrl({ userId, companyId, accountId }, configId, redirectUri, purpose) {
+export function metaAuthorizeUrl({ userId, companyId, accountId }, configId, redirectUri, purpose, scopes = []) {
   const url = new URL('https://www.facebook.com/dialog/oauth');
-  url.search = new URLSearchParams({
+  const params = {
     client_id: env.STUDIO_META_APP_ID,
     config_id: configId,
     redirect_uri: redirectUri,
     response_type: 'code',
     prompt: 'login',
     state: sign(purpose, { userId, companyId, accountId, exp: Date.now() + stateMinutes * 60_000 })
-  }).toString();
+  };
+  if (scopes.length) params.scope = scopes.join(',');
+  url.search = new URLSearchParams(params).toString();
   return url.toString();
 }
 
 export const readState = (state) => readSigned('state', state);
 export const readFacebookState = (state) => readSigned('facebook-state', state);
+export const readMetaAdsState = (state) => readSigned('meta-ads-state', state);
 export const mediaUrl = (destinationId) =>
   `${env.STUDIO_PUBLIC_API_URL.replace(/\/$/, '')}/studio-media/${sign('media', { destinationId, exp: Date.now() + mediaMinutes * 60_000 })}`;
 export const readMediaToken = (token) => readSigned('media', token);

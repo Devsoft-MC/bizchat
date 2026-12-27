@@ -50,7 +50,7 @@ async function claim(db) {
        JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
        JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
        LEFT JOIN studio_reel_preparations r ON r.company_id = p.company_id AND r.post_id = p.id
-       WHERE d.auto_publish AND d.status = 'approved' AND d.scheduled_at <= clock_timestamp()
+        WHERE d.auto_publish AND d.promotion_mode = 'organic' AND d.status = 'approved' AND d.scheduled_at <= clock_timestamp()
          AND d.publish_state IS DISTINCT FROM 'failed'
          AND (d.publish_next_at IS NULL OR d.publish_next_at <= clock_timestamp())
          AND c.status = 'active' AND c.settings->'studioEnabled' = 'true'::jsonb

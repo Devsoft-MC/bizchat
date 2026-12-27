@@ -1,9 +1,12 @@
 import { createElement, useEffect, useState } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
-  downloadStudioDestinationMedia, getStudioPostDestinations, getStudioSocialAccounts, loadStudioDestinationMedia,
+  approveStudioPaidPromotionBrief, downloadStudioDestinationMedia, getStudioPaidPromotionAccounts, getStudioPaidPromotionBrief, getStudioPostDestinations,
+  revokeStudioPaidPromotionApproval,
+  getStudioSocialAccounts, loadStudioDestinationMedia, saveStudioPaidPromotionBrief, searchStudioPaidPromotionLocations,
   studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
-  type StudioAccountRole, type StudioDestinationAction, type StudioPostDestination, type StudioSocialAccount,
+  type StudioAccountRole, type StudioDestinationAction, type StudioMetaAdsAccount, type StudioMetaAdsLocation, type StudioPaidPromotionApproval,
+  type StudioPostDestination, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 import StudioCalendar from './StudioCalendar';
@@ -39,6 +42,32 @@ function readPostingTime(input: string) {
   }
   return date.toISOString();
 }
+
+function readCampaignTime(input: string) {
+  const value = input.trim();
+  const date = new Date(value.replace(' ', 'T'));
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value) || !Number.isFinite(date.getTime()) || localInput(date) !== value) {
+    throw new Error('Enter a valid date and time in YYYY-MM-DD HH:mm format.');
+  }
+  return date.toISOString();
+}
+
+type PaidPromotionForm = {
+  objective: 'awareness' | 'traffic' | 'engagement' | 'leads' | 'sales';
+  countryCode: string;
+  areaName: string;
+  radiusKm: string;
+  budget: string;
+  currency: 'INR' | 'USD' | 'GBP' | 'EUR';
+  callToAction: 'learn_more' | 'shop_now' | 'sign_up' | 'contact_us' | 'send_message';
+  startsAt: string;
+  endsAt: string;
+  adAccountId: string;
+};
+const blankPromotionBrief: PaidPromotionForm = {
+  objective: 'awareness', countryCode: '', areaName: '', radiusKm: '', budget: '', currency: 'INR',
+  callToAction: 'learn_more', startsAt: '', endsAt: '', adAccountId: '',
+};
 
 function PostingTimeInput({ value, onChange, disabled }: {
   value: string; onChange: (value: string) => void; disabled: boolean;
@@ -133,7 +162,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
     setRefresh((value) => value + 1);
   }
   function card(item: StudioPostDestination) {
-    return <DestinationCard key={`${item.id}:${item.version}`} item={item} token={token} dateFormat={dateFormat}
+    return <DestinationCard key={`${item.id}:${item.version}`} item={item} token={token} admin={admin} dateFormat={dateFormat}
       can={(role) => can(item, role)} onUpdated={reload} />;
   }
   const calendarItem = accountItems.find(({ id, status, scheduled_at }) =>
@@ -143,11 +172,11 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
     : detail.filter(({ status }) => status === 'approved' || status === 'published_manually' || status === 'published');
   const batchItems = detailItems.filter((item) => section === 'review'
     ? item.status === 'in_review' && can(item, 'approver')
-    : item.status === 'approved' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
+    : item.status === 'approved' && item.promotion_mode !== 'paid' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
       && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
 
   return (
-    <View style={styles.section}>
+    <View nativeID="studio-destination-versions" style={styles.section}>
       <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>
         {section === 'publish' ? 'Publishing queue' : view === 'All versions' ? 'Destination versions' : view}
       </Text>
@@ -290,19 +319,27 @@ function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
   </View>;
 }
 
-function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
-  item: StudioPostDestination; token: string; can: (role: StudioAccountRole) => boolean; onUpdated: () => void;
+function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
+  item: StudioPostDestination; token: string; admin: boolean; can: (role: StudioAccountRole) => boolean; onUpdated: () => void;
   dateFormat: Intl.DateTimeFormat;
 }) {
   const { theme } = useTheme();
   const [input, setInput] = useState('');
-  const [form, setForm] = useState<'caption' | 'note' | 'link' | 'schedule'>();
+  const [form, setForm] = useState<'caption' | 'note' | 'link' | 'schedule' | 'paid'>();
+  const [paidBrief, setPaidBrief] = useState<PaidPromotionForm>(blankPromotionBrief);
+  const [paidAccounts, setPaidAccounts] = useState<StudioMetaAdsAccount[]>([]);
+  const [locationResults, setLocationResults] = useState<StudioMetaAdsLocation[]>([]);
+  const [selectedLocation, setSelectedLocation] = useState<StudioMetaAdsLocation | null>(null);
+  const [paidApproval, setPaidApproval] = useState<StudioPaidPromotionApproval | null>(null);
+  const [approvalReason, setApprovalReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const editable = can('editor') && ['draft', 'changes_requested'].includes(item.status);
   const reviewable = can('approver') && item.status === 'in_review';
   const publishable = can('publisher') && item.status === 'approved' && item.publish_state !== 'processing';
+  const organic = item.promotion_mode !== 'paid';
+  const canChoosePromotionMode = publishable && !item.scheduled_at && !item.published_at && !item.publish_sent;
   const autoScheduled = item.auto_publish && Boolean(item.scheduled_at);
   const platform = studioPlatformLabels[item.platform];
   const instagramReel = item.platform === 'instagram' && item.media_type === 'video/mp4';
@@ -326,6 +363,98 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
   }
 
   const apply = (action: StudioDestinationAction) => void run(() => updateStudioPostDestination(token, item, action));
+  async function openPaidBrief() {
+    await run(async () => {
+      const result = await getStudioPaidPromotionBrief(token, item.id);
+      const brief = result.brief;
+      setPaidApproval(result.approval);
+      const { accounts } = await getStudioPaidPromotionAccounts(token, item.id);
+      setPaidAccounts(accounts);
+      setLocationResults([]);
+      setSelectedLocation(brief?.location_key && brief.location_type && brief.location_name && brief.location_country_code
+        ? { key: brief.location_key, type: brief.location_type, name: brief.location_name,
+          countryCode: brief.location_country_code, countryName: brief.location_country_name,
+          region: brief.location_region }
+        : null);
+      setPaidBrief(brief ? {
+        objective: brief.objective,
+        countryCode: brief.country_code,
+        areaName: brief.area_name,
+        radiusKm: brief.radius_km?.toString() ?? '',
+        budget: (Number(brief.budget_minor) / 100).toFixed(2),
+        currency: brief.currency,
+        callToAction: brief.call_to_action,
+        startsAt: localInput(new Date(brief.starts_at)),
+        endsAt: localInput(new Date(brief.ends_at)),
+        adAccountId: brief.ad_account_id ?? '',
+      } : blankPromotionBrief);
+      setForm('paid');
+    }, false);
+  }
+  async function savePaidBrief() {
+    const startsAt = readCampaignTime(paidBrief.startsAt);
+    const endsAt = readCampaignTime(paidBrief.endsAt);
+    const budgetMinor = Math.round(Number(paidBrief.budget) * 100);
+    if (!Number.isSafeInteger(budgetMinor)) throw new Error('Enter a valid campaign budget.');
+    await run(async () => {
+      await saveStudioPaidPromotionBrief(token, item.id, {
+        version: item.version,
+        objective: paidBrief.objective,
+        countryCode: paidBrief.countryCode,
+        areaName: paidBrief.areaName,
+        radiusKm: paidBrief.radiusKm.trim() ? Number(paidBrief.radiusKm) : null,
+        budgetMinor,
+        currency: paidBrief.currency,
+        callToAction: paidBrief.callToAction,
+        startsAt,
+        endsAt,
+        adAccountId: selectedLocation ? paidBrief.adAccountId : null,
+        location: selectedLocation,
+      });
+      setPaidApproval(null);
+      setForm(undefined);
+    });
+  }
+  async function recordPaidApproval() {
+    const confirm = () => void run(async () => {
+      const { approval } = await approveStudioPaidPromotionBrief(token, item.id, item.version);
+      setPaidApproval(approval);
+      setMessage('Internal budget approval recorded for this exact brief version. No ad was submitted and no charge was authorized.');
+    });
+    const prompt = 'Record internal approval of the exact plan and proposed maximum budget? This does not create an ad or authorize a Meta charge.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(prompt)) confirm();
+    } else {
+      Alert.alert('Approve paid promotion plan', prompt, [
+        { text: 'Cancel', style: 'cancel' }, { text: 'Record approval', onPress: confirm },
+      ]);
+    }
+  }
+  async function revokePaidApproval() {
+    if (approvalReason.trim().length < 5) { setMessage('Enter a reason of at least 5 characters to revoke approval.'); return; }
+    await run(async () => {
+      await revokeStudioPaidPromotionApproval(token, item.id, approvalReason.trim());
+      setPaidApproval(null);
+      setApprovalReason('');
+      setMessage('Internal approval revoked. No ad was submitted and no charge was authorized.');
+    });
+  }
+  async function findPaidLocations() {
+    if (!paidBrief.adAccountId || paidBrief.countryCode.length !== 2 || paidBrief.areaName.trim().length < 2) {
+      setMessage('Choose an ad account, enter a two-letter country code, and type at least two characters of an area name.');
+      return;
+    }
+    await run(async () => {
+      const { locations } = await searchStudioPaidPromotionLocations(token, item.id, {
+                adAccountId: paidBrief.adAccountId, countryCode: paidBrief.countryCode, query: paidBrief.areaName.trim(),
+      });
+      setLocationResults(locations);
+      if (selectedLocation && !locations.some(({ key, type }) => key === selectedLocation.key && type === selectedLocation.type)) {
+        setSelectedLocation(null);
+      }
+      setMessage(locations.length ? 'Choose a location result returned by Meta.' : 'Meta returned no matching target locations.');
+    }, false);
+  }
   function saveSchedule() {
     try {
       apply({ action: 'schedule', scheduledAt: readPostingTime(input), autoPublish: true });
@@ -339,6 +468,14 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
     <Pressable accessibilityRole="button" disabled={disabled} style={[styles.button, { borderColor: theme.border, opacity: disabled ? 0.5 : 1 }]} onPress={onPress}>
       <Text style={{ color: theme.accent }}>{label}</Text>
     </Pressable>
+  );
+  const optionButtons = <T extends string>(options: readonly T[], selected: T, onSelect: (value: T) => void) => (
+    <View style={styles.actions}>{options.map((value) => (
+      <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: value === selected }} disabled={busy}
+        style={[styles.button, { borderColor: value === selected ? theme.accent : theme.border }]} onPress={() => onSelect(value)}>
+        <Text style={{ color: theme.accent }}>{value.replaceAll('_', ' ')}</Text>
+      </Pressable>
+    ))}</View>
   );
 
   return (
@@ -360,6 +497,17 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
       {item.publish_error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{item.publish_error}</Text> : null}
       {item.published_at ? <Text style={{ color: theme.muted }}>{item.status === 'published' ? 'Published' : 'Recorded'} on {dateFormat.format(new Date(item.published_at))}</Text> : null}
       {item.live_url ? <Text selectable style={{ color: theme.accent }}>{item.live_url}</Text> : null}
+      {canChoosePromotionMode ? <View style={styles.section}>
+        <Text style={{ color: theme.text }}>Choose publishing route</Text>
+        <View style={styles.actions}>
+          {action(organic ? 'Organic selected' : 'Use organic posting', () => apply({ action: 'set_promotion_mode', promotionMode: 'organic' }), busy || organic || Boolean(form))}
+          {action(!organic ? 'Paid promotion selected' : 'Choose paid promotion', () => apply({ action: 'set_promotion_mode', promotionMode: 'paid' }), busy || !organic || Boolean(form))}
+        </View>
+      </View> : null}
+      {publishable && !organic ? <Text style={{ color: theme.muted }}>
+        Paid promotion is selected. This campaign brief is for planning only: it is not sent to Meta, no ad is created, and no money is spent.
+      </Text> : null}
+      {publishable && !organic ? action('Configure paid campaign brief', () => void openPaidBrief(), busy || Boolean(form)) : null}
       {publishable && !item.can_auto_publish && item.platform === 'instagram' ? <Text style={{ color: theme.muted }}>Connect Instagram in Social accounts to schedule automatic posting.</Text> : null}
       {publishable && item.platform === 'facebook' && item.media_type === 'video/mp4' ? <Text style={{ color: theme.muted }}>Facebook automatic posting supports photos. Use Post now for videos.</Text> : null}
       {publishable && autoScheduled ? <Text style={{ color: theme.muted }}>Cancel the automatic schedule before posting manually.</Text> : null}
@@ -370,12 +518,12 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
         {editable ? action('Submit destination', () => apply({ action: 'submit' }), busy || Boolean(form)) : null}
         {reviewable ? action('Approve destination', () => apply({ action: 'approve' }), busy || Boolean(form)) : null}
         {reviewable ? action('Request changes', () => { setForm('note'); setInput(''); }) : null}
-        {publishable && !autoScheduled ? action('Post now', () => { setForm('link'); setInput(''); setCopied(false); }, busy || Boolean(form)) : null}
-        {publishable && item.can_auto_publish && item.reel_preparation !== 'failed' ? action(autoScheduled ? 'Reschedule post' : 'Schedule post', () => {
+        {publishable && organic && !autoScheduled ? action('Post now', () => { setForm('link'); setInput(''); setCopied(false); }, busy || Boolean(form)) : null}
+        {publishable && organic && item.can_auto_publish && item.reel_preparation !== 'failed' ? action(autoScheduled ? 'Reschedule post' : 'Schedule post', () => {
           setForm('schedule');
           setInput(item.scheduled_at && Date.parse(item.scheduled_at) > Date.now() ? localInput(new Date(item.scheduled_at)) : '');
         }, busy || Boolean(form)) : null}
-        {publishable && item.scheduled_at ? action('Cancel schedule', () => apply({ action: 'cancel_schedule' }), busy || Boolean(form)) : null}
+        {publishable && organic && item.scheduled_at ? action('Cancel schedule', () => apply({ action: 'cancel_schedule' }), busy || Boolean(form)) : null}
       </View>
       {form ? (
         <View style={styles.section}>
@@ -389,6 +537,74 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
           {form === 'schedule' ? <>
             <Text style={{ color: theme.muted }}>This will publish as a {format.toLowerCase()} on {platform}.</Text>
             <PostingTimeInput value={input} onChange={setInput} disabled={busy} />
+            </> : form === 'paid' ? <>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Paid campaign planning brief</Text>
+              <Text style={{ color: theme.muted }}>This is a planning brief. A selected Meta location and account can be checked, but saving or internal approval does not create or submit an ad and cannot spend money.</Text>
+              <Text style={{ color: theme.text }}>Objective</Text>
+              {optionButtons(['awareness', 'traffic', 'engagement', 'leads', 'sales'] as const, paidBrief.objective,
+                (objective) => setPaidBrief({ ...paidBrief, objective }))}
+              <Text style={{ color: theme.text }}>Meta ad account</Text>
+              {!paidAccounts.length ? <Text style={{ color: theme.muted }}>An organization admin must connect Meta Ads and select an active account in Social accounts first.</Text> : null}
+              <View style={styles.actions}>{paidAccounts.map((account) => (
+                <Pressable key={account.ad_account_id} accessibilityRole="radio"
+                  accessibilityState={{ checked: account.ad_account_id === paidBrief.adAccountId }} disabled={busy}
+                  style={[styles.button, { borderColor: account.ad_account_id === paidBrief.adAccountId ? theme.accent : theme.border }]}
+                  onPress={() => { setPaidBrief({ ...paidBrief, adAccountId: account.ad_account_id }); setSelectedLocation(null); setLocationResults([]); }}>
+                  <Text style={{ color: theme.accent }}>{account.name} · {account.currency || 'Currency unknown'}</Text>
+                </Pressable>
+              ))}</View>
+              <Text style={{ color: theme.text }}>Country code (ISO 3166-1 alpha-2)</Text>
+              <TextInput accessibilityLabel="Country code" value={paidBrief.countryCode} onChangeText={(countryCode) => {
+                setPaidBrief({ ...paidBrief, countryCode: countryCode.toUpperCase().slice(0, 2) });
+                setSelectedLocation(null); setLocationResults([]);
+              }} editable={!busy} autoCapitalize="characters" maxLength={2} style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+              <Text style={{ color: theme.text }}>Area name (city or region)</Text>
+              <TextInput accessibilityLabel="Area name" value={paidBrief.areaName} onChangeText={(areaName) => {
+                setPaidBrief({ ...paidBrief, areaName }); setSelectedLocation(null); setLocationResults([]);
+              }} editable={!busy} maxLength={120} style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+              {action('Search Meta target locations', () => void findPaidLocations(), busy || !paidBrief.adAccountId || paidBrief.countryCode.length !== 2 || paidBrief.areaName.trim().length < 2)}
+              {locationResults.map((location) => {
+                const selected = selectedLocation?.key === location.key && selectedLocation.type === location.type;
+                return action(`${selected ? 'Selected · ' : ''}${location.name}${location.region ? ` · ${location.region}` : ''} · ${location.countryName || location.countryCode} (${location.type})`, () => {
+                  setSelectedLocation(location);
+                  setPaidBrief({ ...paidBrief, areaName: location.name, countryCode: location.countryCode });
+                }, busy);
+              })}
+              {selectedLocation ? <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
+                Meta target selected: {selectedLocation.name}{selectedLocation.region ? ` · ${selectedLocation.region}` : ''} · {selectedLocation.countryName || selectedLocation.countryCode}.
+              </Text> : <Text style={{ color: theme.muted }}>Choose a Meta result to save a canonical location. A typed area name alone is only a planning note, not verified targeting.</Text>}
+              <Text style={{ color: theme.text }}>Radius in km (optional)</Text>
+              <TextInput accessibilityLabel="Radius in kilometres" value={paidBrief.radiusKm} onChangeText={(radiusKm) => setPaidBrief({ ...paidBrief, radiusKm: radiusKm.replace(/[^0-9]/g, '').slice(0, 2) })} editable={!busy} keyboardType="number-pad" maxLength={2} style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+              <Text style={{ color: theme.text }}>Total budget ({paidBrief.currency})</Text>
+              <TextInput accessibilityLabel="Total budget" value={paidBrief.budget} onChangeText={(budget) => setPaidBrief({ ...paidBrief, budget: budget.replace(/[^0-9.]/g, '').slice(0, 12) })} editable={!busy} keyboardType="decimal-pad" maxLength={12} style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+              <Text style={{ color: theme.text }}>Currency</Text>
+              {optionButtons(['INR', 'USD', 'GBP', 'EUR'] as const, paidBrief.currency,
+                (currency) => setPaidBrief({ ...paidBrief, currency }))}
+              <Text style={{ color: theme.text }}>Call to action</Text>
+              {optionButtons(['learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message'] as const, paidBrief.callToAction,
+                (callToAction) => setPaidBrief({ ...paidBrief, callToAction }))}
+              <Text style={{ color: theme.text }}>Start time (YYYY-MM-DD HH:mm, device time zone)</Text>
+              <TextInput accessibilityLabel="Campaign start time" value={paidBrief.startsAt} onChangeText={(startsAt) => setPaidBrief({ ...paidBrief, startsAt })} editable={!busy} placeholder="YYYY-MM-DD HH:mm" style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+              <Text style={{ color: theme.text }}>End time (YYYY-MM-DD HH:mm, device time zone)</Text>
+              <TextInput accessibilityLabel="Campaign end time" value={paidBrief.endsAt} onChangeText={(endsAt) => setPaidBrief({ ...paidBrief, endsAt })} editable={!busy} placeholder="YYYY-MM-DD HH:mm" style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+              <View style={[styles.approval, { borderColor: theme.border }]}>
+                <Text style={[styles.title, { color: theme.headerText }]}>Internal budget approval</Text>
+                <Text style={{ color: theme.muted }}>This records an internal acknowledgement of the saved plan only. It does not create an ad or authorize a Meta charge.</Text>
+                {paidApproval ? <>
+                  <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
+                    Approved for brief version {paidApproval.approved_version} on {dateFormat.format(new Date(paidApproval.approved_at))}.
+                  </Text>
+                  {admin ? <>
+                    <TextInput accessibilityLabel="Reason for revoking budget approval" value={approvalReason}
+                      onChangeText={setApprovalReason} editable={!busy} maxLength={500} placeholder="Reason to revoke this approval"
+                      placeholderTextColor={theme.muted} style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+                    {action('Revoke internal approval', () => void revokePaidApproval(), busy || approvalReason.trim().length < 5)}
+                  </> : null}
+                </> : admin ? <Pressable accessibilityRole="button" disabled={busy}
+                  onPress={recordPaidApproval} style={[styles.button, { borderColor: theme.accent, opacity: busy ? 0.5 : 1 }]}>
+                  <Text style={{ color: theme.accent }}>Approve exact saved plan and proposed maximum budget</Text>
+                </Pressable> : <Text style={{ color: theme.muted }}>An organization admin can record internal approval after the brief is saved.</Text>}
+              </View>
           </> : <>
             <Text style={{ color: theme.text }}>{inputLabel}</Text>
             <TextInput accessibilityLabel={inputLabel}
@@ -398,9 +614,9 @@ function DestinationCard({ item, token, can, onUpdated, dateFormat }: {
               style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }, form === 'caption' && { textAlign: item.caption_align }]} />
           </>}
           <View style={styles.actions}>
-            {action(form === 'schedule' ? 'Confirm schedule' : form === 'link' ? 'Save published link' : 'Save', () => form === 'schedule' ? saveSchedule() : apply(form === 'caption' ? { action: 'edit', caption: input }
+            {action(form === 'schedule' ? 'Confirm schedule' : form === 'paid' ? 'Save planning brief' : form === 'link' ? 'Save published link' : 'Save', () => form === 'schedule' ? saveSchedule() : form === 'paid' ? void savePaidBrief().catch((cause: unknown) => setMessage(cause instanceof Error ? cause.message : 'Unable to save paid brief.')) : apply(form === 'caption' ? { action: 'edit', caption: input }
               : form === 'note' ? { action: 'request_changes', note: input }
-                : { action: 'publish_manually', liveUrl: input }), busy || (form !== 'caption' && !input.trim()))}
+                : { action: 'publish_manually', liveUrl: input }), busy || (form !== 'caption' && form !== 'paid' && !input.trim()))}
             {action('Cancel', () => setForm(undefined))}
           </View>
         </View>
@@ -418,4 +634,5 @@ const styles = StyleSheet.create({
   title: { fontSize: 16, fontWeight: '700' },
   button: { alignSelf: 'flex-start', borderWidth: 1, borderColor: 'transparent', borderRadius: 8, minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
   input: { borderWidth: 1, borderRadius: 8, padding: 10, minHeight: 44 },
+  approval: { borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
 });

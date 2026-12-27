@@ -295,6 +295,52 @@ export function setStudioSocialAccountRole(token: string, accountId: string, use
     }, token,
   );
 }
+
+export type StudioMetaAdsAccount = {
+  ad_account_id: string;
+  name: string;
+  account_status: number | null;
+  currency: string | null;
+  timezone_name: string | null;
+  business_id: string | null;
+  business_name: string | null;
+  selected: boolean;
+  last_seen_at: string | null;
+};
+export type StudioMetaAdsState = {
+  configured: boolean;
+  connection: { connected: boolean; expired: boolean; permissions: string[]; expiresAt: string | null; connectedAt: string | null };
+  accounts: StudioMetaAdsAccount[];
+};
+
+export function getStudioMetaAds(token: string) {
+  return apiRequest<StudioMetaAdsState>('/studio/meta-ads', {}, token);
+}
+
+export function startStudioMetaAdsConnection(token: string) {
+  return apiRequest<{ url: string }>('/studio/meta-ads/connect', { method: 'POST' }, token);
+}
+
+export function completeStudioMetaAdsConnection(token: string, code: string, state: string) {
+  return apiRequest<{ connected: boolean; accountsFound: number; permissions: string[] }>('/studio/meta-ads/complete', {
+    method: 'POST', body: JSON.stringify({ code, state }),
+  }, token);
+}
+
+export function selectStudioMetaAdsAccount(token: string, adAccountId: string, selected: boolean) {
+  return apiRequest<{ ad_account_id: string; selected: boolean }>(`/studio/meta-ads/accounts/${adAccountId}`, {
+    method: 'PUT', body: JSON.stringify({ selected }),
+  }, token);
+}
+
+export function refreshStudioMetaAdsAccounts(token: string) {
+  return apiRequest<{ accountsFound: number }>('/studio/meta-ads/refresh', { method: 'POST' }, token);
+}
+
+export function disconnectStudioMetaAds(token: string) {
+  return apiRequest<void>('/studio/meta-ads', { method: 'DELETE' }, token);
+}
+
 export type StudioTranslationProvider = 'openai' | 'mayura';
 export type StudioTranslationResult =
   | { provider: StudioTranslationProvider; status: 'ok'; model: string; translation: string }
@@ -360,6 +406,7 @@ export type StudioPostDestination = {
   media_type: StudioPost['media_type'];
   status: StudioPost['status'] | 'published_manually' | 'published';
   version: number;
+  promotion_mode: 'organic' | 'paid';
   review_note: string | null;
   live_url: string | null;
   scheduled_at: string | null;
@@ -379,9 +426,36 @@ export type StudioDestinationAction =
   | { action: 'edit'; caption: string }
   | { action: 'submit' | 'approve' }
   | { action: 'request_changes'; note: string }
+  | { action: 'set_promotion_mode'; promotionMode: 'organic' | 'paid' }
   | { action: 'schedule'; scheduledAt: string; autoPublish?: boolean }
   | { action: 'cancel_schedule' | 'publish_now' }
   | { action: 'publish_manually'; liveUrl: string };
+
+export type StudioPaidPromotionBrief = {
+  objective: 'awareness' | 'traffic' | 'engagement' | 'leads' | 'sales';
+  country_code: string;
+  area_name: string;
+  radius_km: number | null;
+  budget_minor: number | string;
+  currency: 'INR' | 'USD' | 'GBP' | 'EUR';
+  call_to_action: 'learn_more' | 'shop_now' | 'sign_up' | 'contact_us' | 'send_message';
+  starts_at: string;
+  ends_at: string;
+  ad_account_id: string | null;
+  location_key: string | null;
+  location_type: 'city' | 'region' | null;
+  location_name: string | null;
+  location_country_code: string | null;
+  location_country_name: string | null;
+  location_region: string | null;
+};
+export type StudioMetaAdsLocation = {
+  key: string; type: 'city' | 'region'; name: string; countryCode: string; countryName: string | null; region: string | null;
+};
+export type StudioPaidPromotionApproval = {
+  id: string; approved_by: string | null; approved_at: string; approved_version: number;
+  snapshot: Record<string, string | number | null>;
+};
 
 export function getStudioPostDestinations(token: string) {
   return apiRequest<{ destinations: StudioPostDestination[] }>('/studio/post-destinations', {}, token);
@@ -396,6 +470,59 @@ export function addStudioPostDestination(token: string, postId: string, accountI
 export function updateStudioPostDestination(token: string, destination: StudioPostDestination, action: StudioDestinationAction) {
   return apiRequest<{ id: string }>(`/studio/post-destinations/${destination.id}`, {
     method: 'PATCH', body: JSON.stringify({ ...action, version: destination.version }),
+  }, token);
+}
+
+export function getStudioPaidPromotionBrief(token: string, destinationId: string) {
+  return apiRequest<{ brief: StudioPaidPromotionBrief | null; version: number; approval: StudioPaidPromotionApproval | null }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion`, {}, token);
+}
+
+export function approveStudioPaidPromotionBrief(token: string, destinationId: string, version: number) {
+  return apiRequest<{ approval: StudioPaidPromotionApproval }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/approve`, {
+      method: 'POST', body: JSON.stringify({ version, confirm: true }),
+    }, token);
+}
+
+export function revokeStudioPaidPromotionApproval(token: string, destinationId: string, reason: string) {
+  return apiRequest<{ approval: { id: string; revoked_at: string; revoked_by: string; revoke_reason: string } }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/revoke-approval`, {
+      method: 'POST', body: JSON.stringify({ reason }),
+    }, token);
+}
+
+export function getStudioPaidPromotionAccounts(token: string, destinationId: string) {
+  return apiRequest<{ accounts: StudioMetaAdsAccount[] }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/accounts`, {}, token);
+}
+
+export function searchStudioPaidPromotionLocations(token: string, destinationId: string, input: {
+  adAccountId: string; countryCode: string; query: string;
+}) {
+  return apiRequest<{ locations: StudioMetaAdsLocation[] }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/locations`, {
+      method: 'POST', body: JSON.stringify(input),
+    }, token);
+}
+
+export function saveStudioPaidPromotionBrief(token: string, destinationId: string, input: {
+  version: number; objective: StudioPaidPromotionBrief['objective']; countryCode: string; areaName: string;
+  radiusKm: number | null; budgetMinor: number; currency: StudioPaidPromotionBrief['currency'];
+  callToAction: StudioPaidPromotionBrief['call_to_action']; startsAt: string; endsAt: string;
+  adAccountId?: string | null; location?: StudioMetaAdsLocation | null;
+}) {
+  return apiRequest<{ brief: StudioPaidPromotionBrief; version: number; status: 'draft' }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion`, { method: 'PUT', body: JSON.stringify({
+      ...input,
+      locationKey: input.location?.key ?? null,
+      locationType: input.location?.type ?? null,
+      locationName: input.location?.name ?? null,
+      locationCountryCode: input.location?.countryCode ?? null,
+      locationCountryName: input.location?.countryName ?? null,
+      locationRegion: input.location?.region ?? null,
+      location: undefined,
+    }),
   }, token);
 }
 

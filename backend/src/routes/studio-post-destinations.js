@@ -27,6 +27,7 @@ const actionInput = z.discriminatedUnion('action', [
   z.object({ action: z.literal('submit'), version }),
   z.object({ action: z.literal('approve'), version }),
   z.object({ action: z.literal('request_changes'), version, note: z.string().trim().min(1).max(1000) }),
+  z.object({ action: z.literal('set_promotion_mode'), version, promotionMode: z.enum(['organic', 'paid']) }),
   z.object({ action: z.literal('schedule'), version, scheduledAt: futureTimestamp, autoPublish: z.boolean().default(false) }),
   z.object({ action: z.literal('publish_now'), version }),
   z.object({ action: z.literal('cancel_schedule'), version }),
@@ -55,10 +56,11 @@ const actions = {
   submit: { role: 'editor', statuses: ['draft', 'changes_requested'], changes: "status = 'in_review', reviewed_by = NULL, review_note = NULL" },
   approve: { role: 'approver', statuses: ['in_review'], changes: "status = 'approved', reviewed_by = $3" },
   request_changes: { role: 'approver', statuses: ['in_review'], changes: "status = 'changes_requested', reviewed_by = $3, review_note = $8" },
-  schedule: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = $8::timestamptz, auto_publish = $9::boolean, scheduled_by = $3, ${resetPublishing}`, condition: `$8::timestamptz > clock_timestamp() AND ${idle} AND (NOT $9::boolean OR ${connected})` },
-  publish_now: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = clock_timestamp(), auto_publish = true, scheduled_by = $3, ${resetPublishing}`, condition: `${idle} AND ${connected}` },
-  cancel_schedule: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = NULL, auto_publish = false, ${resetPublishing}`, condition: `d.scheduled_at IS NOT NULL AND ${idle}` },
-  publish_manually: { role: 'publisher', statuses: ['approved'], changes: `status = 'published_manually', published_by = $3, published_at = now(), live_url = $8, auto_publish = false, ${resetPublishing}`, condition: idle },
+  set_promotion_mode: { role: 'publisher', statuses: ['approved'], changes: 'promotion_mode = $8', condition: `d.scheduled_at IS NULL AND d.published_at IS NULL AND d.publish_sent_at IS NULL AND d.publish_state IS DISTINCT FROM 'processing'` },
+  schedule: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = $8::timestamptz, auto_publish = $9::boolean, scheduled_by = $3, ${resetPublishing}`, condition: `d.promotion_mode = 'organic' AND $8::timestamptz > clock_timestamp() AND ${idle} AND (NOT $9::boolean OR ${connected})` },
+  publish_now: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = clock_timestamp(), auto_publish = true, scheduled_by = $3, ${resetPublishing}`, condition: `d.promotion_mode = 'organic' AND ${idle} AND ${connected}` },
+  cancel_schedule: { role: 'publisher', statuses: ['approved'], changes: `scheduled_at = NULL, auto_publish = false, ${resetPublishing}`, condition: `d.promotion_mode = 'organic' AND d.scheduled_at IS NOT NULL AND ${idle}` },
+  publish_manually: { role: 'publisher', statuses: ['approved'], changes: `status = 'published_manually', published_by = $3, published_at = now(), live_url = $8, auto_publish = false, ${resetPublishing}`, condition: `d.promotion_mode = 'organic' AND ${idle}` },
 };
 
 const permission = `($4::boolean OR EXISTS (
@@ -138,7 +140,7 @@ export function addStudioPostDestinationRoutes(router, db) {
 
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
-      `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url,
+      `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url, d.promotion_mode,
               d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error, d.publish_next_at,
               (d.publish_container_id IS NOT NULL) AS media_prepared, (d.publish_sent_at IS NOT NULL) AS publish_sent,
               CASE WHEN a.platform = 'instagram' AND p.media_type = 'video/mp4' THEN
@@ -236,11 +238,11 @@ export function addStudioPostDestinationRoutes(router, db) {
   }));
 
   router.patch('/post-destinations/:destinationId', validate(destinationParams, 'params'), validate(actionInput), asyncHandler(async (request, response) => {
-    const { action, version: currentVersion, caption: copy, note, liveUrl, scheduledAt, autoPublish } = request.body;
+    const { action, version: currentVersion, caption: copy, note, liveUrl, scheduledAt, autoPublish, promotionMode } = request.body;
     const config = actions[action];
     const target = [request.studio.id, request.params.destinationId, request.auth.sub, request.studio.role === 'company_admin', config.role];
     const values = [...target, currentVersion, config.statuses];
-    const value = copy ?? note ?? liveUrl ?? scheduledAt;
+    const value = copy ?? note ?? liveUrl ?? scheduledAt ?? promotionMode;
     if (value !== undefined) values.push(value);
     if (action === 'schedule') values.push(autoPublish);
     if (autoPublish || action === 'publish_now') await checkAutoPublish(target, 'id', null);

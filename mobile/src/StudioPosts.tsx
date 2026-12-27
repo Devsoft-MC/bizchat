@@ -184,7 +184,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
         updatePost(destinationBatch ? { ...post, draft_destinations_only: !submit } : post);
         edit(null);
         if (destinationBatch) onDestinationAdded();
-        setNotice(submit ? 'Destination versions submitted for review.' : destinationBatch ? 'Draft and destination versions saved.' : 'Draft saved.');
+        setNotice(submit ? 'Destination versions submitted for review.' : destinationBatch ? 'Destination drafts saved. Use “Submit destination” on each card below.' : 'Draft saved.');
       });
     }
     const mediaPreview = (
@@ -251,7 +251,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                   </View>
                 </Pressable>;
               })}
-              {selectedAccounts.length ? <Text style={{ color: theme.muted }}>Saving destination versions locks the shared media and gives each account its own review.</Text> : null}
+              {selectedAccounts.length ? <Text style={{ color: theme.muted }}>Save destination drafts to continue later. Use Submit destination on each destination card when it is ready for review.</Text> : null}
               {videoSource && editorAccounts.some(({ id, platform }) => platform === 'instagram' && selectedAccounts.includes(id))
                 ? <Text style={{ color: theme.muted }}>Studio will prepare this video as an Instagram Reel after submission.</Text> : null}
             </View>
@@ -297,7 +297,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
           {wideEditor ? mediaPreview : null}
         </View>
         <View style={[styles.actions, styles.editorActions]}>
-          {action('Save draft', () => save(false), cannotSave, !selectedAccounts.length)}
+          {action(selectedAccounts.length ? 'Save destination drafts' : 'Save draft', () => save(false), cannotSave, !selectedAccounts.length)}
           {selectedAccounts.length ? action('Submit for review', () => save(true), cannotSave, true) : null}
         </View>
       </View>
@@ -328,7 +328,11 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
             <View style={styles.actions}>
               {action(preview === post.id ? 'Hide preview' : 'Preview media', () => setPreview(preview === post.id ? null : post.id))}
               {editable ? action('Edit', () => edit(post), pending || Boolean(editing)) : null}
-              {ownsDraft && post.status === 'draft' ? action('Add destination', () => void chooseDestination(post), pending || Boolean(editing)) : null}
+              {ownsDraft && post.status === 'draft'
+                ? action(post.destination_mode ? 'View destination drafts' : 'Add destination', () => post.destination_mode
+                  ? onDestinationAdded()
+                  : void chooseDestination(post), pending || Boolean(editing))
+                : null}
               {editable ? action('Submit for review', () => void run(async () => {
                 updatePost((await submitStudioPost(token, post.id)).post);
                 setNotice('Post submitted for review.');

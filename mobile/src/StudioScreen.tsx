@@ -177,6 +177,13 @@ export default function StudioScreen({ token, user, initialSection = 'home', unr
     <ChevronsUpDown size={15} color={theme.muted} />
   </Pressable>;
 
+  function openDestinationVersions() {
+    setDestinationRevision((value) => value + 1);
+    if (Platform.OS === 'web') {
+      setTimeout(() => document.getElementById('studio-destination-versions')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    }
+  }
+
   return (
     <View style={[styles.page, { backgroundColor: theme.page }]}>
       <View style={styles.workspace}>
@@ -245,7 +252,7 @@ export default function StudioScreen({ token, user, initialSection = 'home', unr
             startNew={startNew}
             reviewOnly={section === 'review'}
             canTranslate={access.translationProviders.openai} languages={access.translationLanguages}
-            onDestinationAdded={() => setDestinationRevision((value) => value + 1)} />
+            onDestinationAdded={openDestinationVersions} />
         ) : null}
         {workspace && destinationSection && access ? (
           <StudioPostDestinations key={`destinations:${destinationSection}:${publishView}`} initialView={publishView} token={token} userId={access.userId} section={destinationSection}

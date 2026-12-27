@@ -108,7 +108,7 @@ taken from the signed JWT and is never accepted from client request data.
 
 ## Studio workflow verification
 
-Apply migrations 007 through 016 before deploying the Studio backend to an existing database.
+Apply migrations 007 through 021 before deploying the Studio backend to an existing database.
 Publishers can schedule manual posting and record the live HTTPS link in Studio.
 For a connected Instagram account, they can also publish an approved destination immediately or schedule it for automatic publishing.
 
@@ -135,7 +135,31 @@ for Business configuration using a User access token, Facebook Page assets, and 
 Page using its numeric Page ID and connect it with an account that can create content on that Page.
 Keep the Meta app secret and Page tokens on the backend. Facebook videos currently use manual posting.
 
+For organization-level Meta Ads account discovery, configure `STUDIO_META_ADS_CONFIG_ID` with a separate
+Meta Login for Business configuration, `STUDIO_META_ADS_REDIRECT_URL` with the exact registered callback
+(production default `https://chatto.nexovantsolutions.com/meta-ads-connect`), and the existing Meta app
+credentials and persistent `STUDIO_SOCIAL_TOKEN_KEY`. The Login for Business configuration must request
+`ads_management` and `ads_read`. Each organization admin authorizes that organization's Meta business and
+selects from the ad accounts available to their Meta user; tokens are stored encrypted and are never sent
+to the client. Meta Business Verification does not grant Marketing API permissions: the app's required
+permissions and Marketing API access tier must be approved before connecting production customer accounts.
+Studio can search Meta's read-only city/region targeting catalog for an approved paid destination,
+using an organization-selected active ad account, then persist the canonical location key into its
+planning brief. This is a location lookup, not a guarantee of delivery or audience size. It does not
+create campaigns, publish ads, or authorize any spend.
+An organization admin can explicitly record approval of the exact current brief and the stated maximum
+budget; this approval is version-bound, auditable, and invalidated by any subsequent brief edit. Recording
+approval still does not submit anything to Meta or authorize an actual charge.
+
 To include the Studio integration test, point the PostgreSQL `PGHOST`, `PGPORT`, and `PGUSER`
 settings at a disposable database cluster, then run `STUDIO_TEST_DATABASE=studio_test npm test`
 from `backend/`. Use a database with the current schema already installed. The test rolls back
 its fixtures and mocks the transcription provider.
+
+Paid promotion briefs are planning-only records saved per approved destination. They capture an
+objective, country and area name, optional radius, proposed total budget/currency, call to action,
+and schedule. They are not submitted to Meta and cannot create or spend on ads. Meta Ads account
+authorization and selection are available to organization admins, and authorized publishers can
+search and save canonical city/region targets. Radius support in the brief remains planning-only;
+Meta spend consent, ad creation, and reporting are not implemented. The saved admin approval is an
+internal workflow record only, not a Meta-side spend authorization.

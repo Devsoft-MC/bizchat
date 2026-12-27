@@ -101,4 +101,9 @@ psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrat
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/014_studio_caption_alignment.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/015_studio_instagram_publishing.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/016_studio_reel_preparations.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/017_studio_destination_promotion_mode.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/018_studio_paid_promotion_briefs.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/019_studio_meta_ads_accounts.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/020_studio_paid_promotion_locations.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/021_studio_paid_promotion_approvals.sql
 ```

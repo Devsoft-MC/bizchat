@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
-  completeStudioPublishingConnection, createStudioSocialAccount, disconnectStudioPublishing, getStudioSocialAccounts, removeStudioSocialAccount,
+  completeStudioMetaAdsConnection, completeStudioPublishingConnection, createStudioSocialAccount, disconnectStudioMetaAds, disconnectStudioPublishing,
+  getStudioMetaAds, getStudioSocialAccounts, refreshStudioMetaAdsAccounts, removeStudioSocialAccount, selectStudioMetaAdsAccount,
   setStudioSocialAccountRole, startStudioPublishingConnection, studioPlatformLabels,
-  type StudioAccountRole, type StudioMember, type StudioPlatform, type StudioPublishingPlatform, type StudioSocialAccount,
+  startStudioMetaAdsConnection, type StudioAccountRole, type StudioMember, type StudioMetaAdsState, type StudioPlatform,
+  type StudioPublishingPlatform, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 
@@ -31,11 +33,32 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
   const [retry, setRetry] = useState(0);
   const [available, setAvailable] = useState({ instagram: false, facebook: false });
   const [connectionMessage, setConnectionMessage] = useState('');
+  const [metaAds, setMetaAds] = useState<StudioMetaAdsState | null>(null);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
-    const provider = window.location.pathname === '/instagram-connect' ? 'instagram'
+    const path = window.location.pathname;
+    const provider = path === '/instagram-connect' ? 'instagram'
       : window.location.pathname === '/facebook-connect' ? 'facebook' : null;
+    if (path === '/meta-ads-connect') {
+      const { searchParams } = new URL(window.location.href);
+      window.history.replaceState(null, '', '/');
+      const code = searchParams.get('code');
+      const state = searchParams.get('state');
+      if (!canManage || searchParams.has('error') || !code || !state) {
+        setConnectionMessage('Meta Ads authorization did not complete. Start again from Studio.');
+        return;
+      }
+      setSaving(true);
+      completeStudioMetaAdsConnection(token, code, state)
+        .then(({ accountsFound }) => {
+          setConnectionMessage(`Meta Ads connected. ${accountsFound} ad ${accountsFound === 1 ? 'account' : 'accounts'} found; none selected for campaigns.`);
+          setRetry((value) => value + 1);
+        })
+        .catch((cause: unknown) => setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to connect Meta Ads.'))
+        .finally(() => setSaving(false));
+      return;
+    }
     if (!provider) return;
     const label = studioPlatformLabels[provider];
     const { searchParams } = new URL(window.location.href);
@@ -55,6 +78,14 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
       .catch((cause: unknown) => setConnectionMessage(cause instanceof Error ? cause.message : `Unable to connect ${label}.`))
       .finally(() => setSaving(false));
   }, [canManage, token]);
+
+  useEffect(() => {
+    if (!canManage) { setMetaAds(null); return; }
+    let active = true;
+    getStudioMetaAds(token).then((state) => { if (active) setMetaAds(state); })
+      .catch((cause: unknown) => { if (active) setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to load Meta Ads accounts.'); });
+    return () => { active = false; };
+  }, [canManage, token, retry]);
 
   useEffect(() => {
     let active = true;
@@ -96,6 +127,51 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function connectMetaAds() {
+    setSaving(true);
+    try {
+      const { url } = await startStudioMetaAdsConnection(token);
+      window.location.assign(url);
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to start Meta Ads authorization.');
+      setSaving(false);
+    }
+  }
+
+  async function updateMetaAdsSelection(adAccountId: string, selected: boolean) {
+    setSaving(true);
+    try {
+      await selectStudioMetaAdsAccount(token, adAccountId, selected);
+      setMetaAds((current) => current ? { ...current, accounts: current.accounts.map((account) =>
+        account.ad_account_id === adAccountId ? { ...account, selected } : account) } : current);
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to update ad-account selection.');
+    } finally { setSaving(false); }
+  }
+
+  async function refreshMetaAds() {
+    setSaving(true);
+    try {
+      await refreshStudioMetaAdsAccounts(token);
+      setRetry((value) => value + 1);
+      setConnectionMessage('Meta ad-account list refreshed.');
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to refresh Meta ad accounts.');
+    } finally { setSaving(false); }
+  }
+
+  async function disconnectMetaAds() {
+    if (!window.confirm('Disconnect this organization from Meta Ads? Its saved ad-account selections will be removed.')) return;
+    setSaving(true);
+    try {
+      await disconnectStudioMetaAds(token);
+      setMetaAds((current) => current ? { ...current, connection: { ...current.connection, connected: false, expired: false, permissions: [], expiresAt: null, connectedAt: null }, accounts: [] } : current);
+      setConnectionMessage('Meta Ads disconnected for this organization.');
+    } catch (cause) {
+      setConnectionMessage(cause instanceof Error ? cause.message : 'Unable to disconnect Meta Ads.');
+    } finally { setSaving(false); }
   }
 
   async function addAccount() {
@@ -179,6 +255,47 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
           <Pressable accessibilityRole="button" disabled={saving || loading} onPress={() => setRetry((value) => value + 1)} style={styles.action}>
             <Text style={{ color: theme.accent }}>Reload accounts</Text>
           </Pressable>
+        </View>
+      ) : null}
+      {canManage && Platform.OS === 'web' ? (
+        <View style={card}>
+          <Text accessibilityRole="header" style={[styles.heading, { color: theme.headerText }]}>Meta Ads accounts</Text>
+          <Text style={{ color: theme.muted }}>
+            {metaAds?.connection.connected ? metaAds.connection.expired ? 'Connection expired; reconnect to refresh accounts.' : 'Organization-level Meta Ads connection is active.'
+              : 'Connect this organization’s Meta Ads account to view eligible ad accounts.'}
+          </Text>
+          <Text style={{ color: theme.muted }}>This connection only lists and saves account selections. It does not create campaigns, publish ads, or spend money.</Text>
+          {!metaAds?.configured ? <Text style={{ color: theme.muted }}>Meta Ads Login for Business is not configured on the server yet.</Text> : null}
+          <View style={styles.row}>
+            {metaAds?.configured ? <Pressable accessibilityRole="button" disabled={saving} onPress={() => void connectMetaAds()} style={styles.action}>
+              <Text style={{ color: theme.accent }}>{metaAds.connection.connected ? 'Reconnect Meta Ads' : 'Connect Meta Ads'}</Text>
+            </Pressable> : null}
+            {metaAds?.connection.connected ? <>
+              <Pressable accessibilityRole="button" disabled={saving || metaAds.connection.expired} onPress={() => void refreshMetaAds()} style={styles.action}>
+                <Text style={{ color: theme.accent }}>Refresh accounts</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={saving} onPress={() => void disconnectMetaAds()} style={styles.action}>
+                <Text style={{ color: theme.accent }}>Disconnect</Text>
+              </Pressable>
+            </> : null}
+          </View>
+          {metaAds?.connection.connected ? !metaAds.accounts.length
+            ? <Text style={{ color: theme.muted }}>No ad accounts are available. Check Meta Business access, then refresh.</Text>
+            : metaAds.accounts.map((account) => {
+              const active = account.account_status === 1 && Boolean(account.last_seen_at) && !metaAds.connection.expired;
+              return <View key={account.ad_account_id} style={[styles.member, { borderColor: theme.border }]}>
+                <View style={styles.row}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.label, { color: theme.text }]}>{account.name}</Text>
+                    <Text style={{ color: theme.muted }}>ID {account.ad_account_id}{account.business_name ? ` · ${account.business_name}` : ''}</Text>
+                    <Text style={{ color: theme.muted }}>{account.currency || 'Currency unknown'} · {account.timezone_name || 'Timezone unknown'} · {account.account_status === 1 ? 'Active' : `Status ${account.account_status ?? 'unknown'}`}</Text>
+                    {!account.last_seen_at ? <Text style={{ color: theme.muted }}>Not returned in the latest Meta account refresh.</Text> : null}
+                  </View>
+                  <Switch accessibilityLabel={`Select ${account.name} for future campaign setup`} disabled={saving || !active}
+                    value={account.selected} onValueChange={(selected) => void updateMetaAdsSelection(account.ad_account_id, selected)} />
+                </View>
+              </View>;
+            }) : null}
         </View>
       ) : null}
       {adding ? (

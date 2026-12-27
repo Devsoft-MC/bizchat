@@ -4,7 +4,7 @@ Nexochat is a device-first business communication platform for private collabora
 
 > Compatibility note: existing technical identifiers such as `bizchatdb`, `bizchat-api`, `/bizchat/api`, `com.devsoftmc.bizchat`, Firebase project IDs, repository paths, and deployment URLs remain unchanged during the rename so current installations and production integrations continue working.
 
-## Current Status and Handoff — 26 December 2026
+## Current Status and Handoff — 27 December 2026
 
 Read this section first. It is the latest record of the project, and where an older note below disagrees, this section is correct.
 
@@ -17,6 +17,7 @@ Read this section first. It is the latest record of the project, and where an ol
 - **Show changes in a local preview and get the owner's approval before releasing.**
 - **Release Android last**, after all other development is finished.
 - **Never commit** `.env` files, keys, passwords, or personal phone numbers. The GitHub repository is currently public.
+- **Resume from this handoff before coding.** Treat the completed-work ledger below as already implemented; inspect the listed code before changing it, and do not rebuild those features. No deferred item is authorized to start until the owner asks to continue.
 
 ### What is live
 
@@ -67,30 +68,43 @@ Read this section first. It is the latest record of the project, and where an ol
 | Translation and audio | `backend/src/lib/studio-translation.js`, `backend/src/lib/studio-audio.js` |
 | Browser checks | `mobile/scripts/visual-check.mjs` |
 
-### Next: automatic Instagram posting (not started)
+### Completed since the 26 December handoff: area-targeted paid-promotion foundation
 
-Social accounts are only registered by name today. Staff post by hand and save the link; nothing is published automatically.
+This is implemented in the workspace and covered by local tests. It is **not a live ad-publishing feature** and does not create campaigns or spend money.
 
-Agreed direction:
+1. **Organic vs. paid destination choice** — promotion route is stored per approved destination. Paid-selected destinations cannot be organically scheduled, auto-published, or manually marked as posted; the background publisher claims organic destinations only. Existing organic publishing remains in place.
+2. **Planning-only promotion brief** — stores objective, country/area, optional radius, proposed total budget/currency, call to action, and schedule. The radius is descriptive planning data only, not an applied Meta radius target.
+3. **Organization-scoped Meta Ads connection and account selection** — admin-only OAuth/account discovery, encrypted organization token storage, and selected-account inventory are implemented. The token is not sent to the mobile client.
+4. **Canonical city/region lookup** — authorized publishers can make a read-only Meta targeting-catalog search and save a returned city/region key with the brief. A successful lookup is not a delivery or audience guarantee.
+5. **Internal budget approval** — an organization admin can approve the exact saved brief version and proposed maximum budget. The approval is auditable, becomes non-current when the brief changes, and can be revoked with a reason. It is not Meta authorization or spend consent.
+6. **Schema and verification** — migrations 017–021, root schema/migration documentation, backend/mobile changes, and integration coverage are present. Migrations 017–021 were applied to the local `bizchat_local` database only. The targeted PostgreSQL workflow test, mobile typecheck, full backend test suite (45 passed, 2 skipped), and backend syntax check passed on 27 December.
 
-- Start with Instagram through **Instagram Login**, which does not need a linked Facebook Page. The account must be Business or Creator.
-- Nexovant owns one Meta app for Nexochat. Each client keeps ownership of its own Page and Instagram account and approves the connection on Instagram's page. Nexochat never asks for a social media password.
-- Test with Nexovant's own account first. Connecting client accounts requires Meta App Review and Business Verification.
+Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes/studio-meta-ads.js`, `backend/src/routes/studio-paid-promotions.js`, `backend/src/routes/studio-post-destinations.js`, `backend/src/lib/studio-publisher.js`, `mobile/src/StudioPostDestinations.tsx`, `mobile/src/StudioSocialAccounts.tsx`, `mobile/src/api.ts`, `database/migrations/017_studio_destination_promotion_mode.sql` through `database/migrations/021_studio_paid_promotion_approvals.sql`, and `backend/test/studio-workflow.test.js`. The backend and database READMEs contain operational/API details.
 
-Meta setup: the developer account, a business portfolio, and an app named Nexovant exist. That app currently has the WhatsApp use case and Facebook Login for Business. Meta's docs say an app can use Facebook Login or Instagram Login, but not both, so a separate Nexochat app is recommended. The Instagram use case has not been added.
+### Paid-promotion work deliberately deferred — do these later only
 
-To build: a Connect Instagram button, encrypted token storage, posting at the scheduled time, retries, failure alerts, and automatic saving of the live link.
+**Do not begin any item below unless the owner explicitly asks to continue.** Continue from this list and the implementation locations above; first inspect current code and Meta's current review state, then implement only the newly requested item. Do not recreate completed items 1–6 above.
 
-Limits from Meta's docs, checked 26 December: images must be JPEG; media must be on a publicly reachable URL while Instagram fetches it; long-lived tokens last 60 days and can be refreshed; Meta's page gives both 50 and 100 posts per 24 hours, so design for 50. The permissions are `instagram_business_basic` and `instagram_business_content_publish`; confirm the exact names in the Meta dashboard.
+- [ ] Configure and verify the Meta Ads Login for Business configuration, callback URL, private backend environment, and real organization authorization. Do not read or expose `.env` secrets.
+- [ ] Complete Meta App Review and Marketing API access-tier approval for the required permissions. The last user-shared dashboard state showed `ads_management`, `ads_read`, and the access tier as staged/ready for testing, not submitted/approved. Business Verification was verified, but that alone does not grant API access.
+- [ ] Decide and explicitly authorize any actual campaign/ad creation, delivery, or spend workflow. Nothing currently calls Meta write endpoints; internal approval is not permission to charge an account. Before implementation, define billing/spend controls, limits, final confirmation, failure/retry policy, and audit requirements.
+- [ ] Implement and test Meta campaign/ad-set/ad creation and launch only after the previous approvals and product authorization are complete. Do not add these as part of setup or testing by assumption.
+- [ ] Decide whether radius targeting should be added: it is currently saved only in the planning brief and is not submitted to Meta.
+- [ ] Add campaign performance/reporting and post-launch management only after campaign creation is explicitly approved.
+- [ ] Apply migrations 017–021 to the production database during an approved release; they have only been applied locally. Follow the production backup/release safeguards below and obtain approval before release.
 
-### Remaining work
+### Other deferred project work
 
-1. Automatic posting: Instagram first, then Facebook, YouTube, and the others.
-2. Media Library and editing organization details.
-3. New layouts for Team chat, Users, and the post editor, which have only the new colours so far.
-4. Dependency updates and a supported Node.js version on the VPS.
-5. Make the GitHub repository private and bring `main` up to date.
-6. Testing on real phones, then the Android release.
+These items are also future work, not instructions to start now:
+
+1. Media Library and editing organization details.
+2. New layouts for Team chat, Users, and the post editor, which have only the new colours so far.
+3. Dependency updates and a supported Node.js version on the VPS.
+4. Make the GitHub repository private and bring `main` up to date.
+5. Testing on real phones, then the Android release. Release Android last, after all other development is finished.
+6. Any additional social-platform publishing beyond the organic Instagram/Facebook support already described in the backend README.
+
+**Next action: none until the owner selects a deferred item.** When work resumes, read this handoff plus `backend/README.md` and `database/README.md`, verify the actual repository and Meta status, then update this handoff with the newly completed work and remaining items. Never infer that a deferred feature or production release is authorized.
 
 ### Release steps used today
 
@@ -210,7 +224,7 @@ Facility and smart office controls should be added only after the core communica
 - Hosting: existing VPS
 
 ## Documentation
-- [Current status and handoff](#current-status-and-handoff--26-december-2026)
+- [Current status and handoff](#current-status-and-handoff--27-december-2026)
 - [52-screen implementation tracker](#52-screen-implementation-tracker)
 - [bizchat-project-decisions.md](bizchat-project-decisions.md)
 - [docs/sdlc.md](docs/sdlc.md)
@@ -439,7 +453,7 @@ Use the local preview for acceptance before updating production. Back up the VPS
 Implementation order when work resumes: build the Settings section menu, complete Account and connect Appearance, add server-backed Notification preferences, add backend-enforced Privacy preferences, then implement Language/RTL. Verify each item on Vercel before Android and iPhone device testing. Appearance and language may begin as device preferences; account, notification, and privacy settings must remain server-backed for multi-device consistency.
 
 ## Device Testing Still Open
-For what to build next, see [Current Status and Handoff](#current-status-and-handoff--26-december-2026). These device checks remain from July and belong with the final Android and iOS work:
+For the current project state and explicitly deferred work, see [Current Status and Handoff](#current-status-and-handoff--27-december-2026). These device checks remain from July and belong with the final Android and iOS work:
 - On physical Android devices, verify full-screen permission, locked-screen ringing, photo upload, theme persistence, messaging, and calling
 - Verify background message and incoming-call delivery on two signed-in Android devices
 - Resume the iOS Apple signing, APNs, and physical-device checklist after paid Apple Developer enrollment

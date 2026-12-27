@@ -31,6 +31,8 @@ const envSchema = z.object({
   STUDIO_FFMPEG_PATH: z.string().min(1).default('ffmpeg'),
   STUDIO_FACEBOOK_CONFIG_ID: optionalString,
   STUDIO_FACEBOOK_REDIRECT_URL: z.string().url().default('https://chatto.nexovantsolutions.com/facebook-connect'),
+  STUDIO_META_ADS_CONFIG_ID: optionalString,
+  STUDIO_META_ADS_REDIRECT_URL: z.string().url().default('https://chatto.nexovantsolutions.com/meta-ads-connect'),
   STUDIO_PUBLIC_API_URL: z.string().url().default('https://chatto.api.nexovantsolutions.com/bizchat/api'),
   STUDIO_SOCIAL_TOKEN_KEY: z.preprocess((value) => value === '' ? undefined : value,
     z.string().regex(/^[0-9a-f]{64}$/i, 'must be 64 hexadecimal characters').optional()),

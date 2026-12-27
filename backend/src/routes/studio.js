@@ -11,6 +11,8 @@ import { addStudioAudioRoutes } from './studio-audio.js';
 import { addStudioSocialAccountRoutes } from './studio-social-accounts.js';
 import { addStudioPublishingConnectionRoutes } from './studio-instagram.js';
 import { addStudioPostDestinationRoutes } from './studio-post-destinations.js';
+import { addStudioPaidPromotionRoutes } from './studio-paid-promotions.js';
+import { addStudioMetaAdsRoutes } from './studio-meta-ads.js';
 
 const enabledSetting = "(c.settings->'studioEnabled' IS NOT DISTINCT FROM 'true'::jsonb)";
 const companyParams = z.object({ companyId: z.string().uuid() });
@@ -82,6 +84,8 @@ export function createStudioRouter(db) {
   addStudioSocialAccountRoutes(router, db, requireRole('company_admin'));
   addStudioPublishingConnectionRoutes(router, db, requireRole('company_admin'));
   addStudioPostDestinationRoutes(router, db);
+  addStudioPaidPromotionRoutes(router, db);
+  addStudioMetaAdsRoutes(router, db);
 
   router.get('/companies', requireRole('super_admin'), asyncHandler(async (_request, response) => {
     const result = await db.query(

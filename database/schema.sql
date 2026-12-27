@@ -520,6 +520,7 @@ CREATE TABLE IF NOT EXISTS studio_post_destinations (
   post_id UUID NOT NULL,
   account_id UUID NOT NULL,
   caption TEXT NOT NULL CHECK (char_length(caption) <= 2200),
+  promotion_mode TEXT NOT NULL DEFAULT 'organic' CHECK (promotion_mode IN ('organic', 'paid')),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'in_review', 'changes_requested', 'approved', 'published_manually')),
   version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
   review_note TEXT CHECK (char_length(review_note) <= 1000),
@@ -592,6 +593,123 @@ ALTER TABLE studio_post_destinations
 
 CREATE INDEX IF NOT EXISTS idx_studio_destinations_auto_due
   ON studio_post_destinations (scheduled_at) WHERE auto_publish AND status = 'approved';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_destinations_company_id_id
+  ON studio_post_destinations (company_id, id);
+
+CREATE TABLE IF NOT EXISTS studio_paid_promotion_briefs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL,
+  destination_id UUID NOT NULL,
+  objective TEXT NOT NULL CHECK (objective IN ('awareness', 'traffic', 'engagement', 'leads', 'sales')),
+  country_code TEXT NOT NULL CHECK (country_code ~ '^[A-Z]{2}$'),
+  area_name TEXT NOT NULL CHECK (char_length(area_name) BETWEEN 1 AND 120),
+  radius_km INTEGER CHECK (radius_km BETWEEN 1 AND 80),
+  budget_minor BIGINT NOT NULL CHECK (budget_minor BETWEEN 100 AND 5000000000),
+  currency CHAR(3) NOT NULL DEFAULT 'INR' CHECK (currency IN ('INR', 'USD', 'GBP', 'EUR')),
+  call_to_action TEXT NOT NULL CHECK (call_to_action IN ('learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message')),
+  starts_at TIMESTAMPTZ NOT NULL,
+  ends_at TIMESTAMPTZ NOT NULL,
+  ad_account_id TEXT,
+  location_key TEXT,
+  location_type TEXT,
+  location_name TEXT,
+  location_country_code CHAR(2),
+  location_country_name TEXT,
+  location_region TEXT,
+  updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (company_id, destination_id),
+  FOREIGN KEY (company_id, destination_id)
+    REFERENCES studio_post_destinations(company_id, id) ON DELETE CASCADE,
+  CHECK (ends_at > starts_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_paid_promotion_briefs_company_updated
+  ON studio_paid_promotion_briefs (company_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS studio_paid_promotion_approvals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id UUID NOT NULL,
+  destination_id UUID NOT NULL,
+  approved_by UUID NOT NULL,
+  approved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  approved_version INTEGER NOT NULL CHECK (approved_version > 0),
+  approved_snapshot JSONB NOT NULL CHECK (jsonb_typeof(approved_snapshot) = 'object'),
+  acknowledgement TEXT NOT NULL CHECK (char_length(acknowledgement) BETWEEN 20 AND 1000),
+  revoked_at TIMESTAMPTZ,
+  revoked_by UUID,
+  revoke_reason TEXT CHECK (revoke_reason IS NULL OR char_length(revoke_reason) <= 500),
+  FOREIGN KEY (company_id, destination_id)
+    REFERENCES studio_post_destinations(company_id, id) ON DELETE CASCADE,
+  UNIQUE (company_id, destination_id, approved_version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_paid_promotion_approvals_current
+  ON studio_paid_promotion_approvals(company_id, destination_id, approved_version DESC)
+  WHERE revoked_at IS NULL;
+
+CREATE OR REPLACE FUNCTION protect_studio_paid_promotion_approval_snapshot()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF ROW(NEW.id, NEW.company_id, NEW.destination_id, NEW.approved_by, NEW.approved_at,
+         NEW.approved_version, NEW.approved_snapshot, NEW.acknowledgement)
+     IS DISTINCT FROM
+     ROW(OLD.id, OLD.company_id, OLD.destination_id, OLD.approved_by, OLD.approved_at,
+         OLD.approved_version, OLD.approved_snapshot, OLD.acknowledgement) THEN
+    RAISE EXCEPTION 'Paid promotion approval snapshot is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_studio_paid_promotion_approval_snapshot ON studio_paid_promotion_approvals;
+CREATE TRIGGER trg_protect_studio_paid_promotion_approval_snapshot
+  BEFORE UPDATE ON studio_paid_promotion_approvals
+  FOR EACH ROW EXECUTE FUNCTION protect_studio_paid_promotion_approval_snapshot();
+
+CREATE TABLE IF NOT EXISTS studio_meta_ads_connections (
+  company_id UUID PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+  meta_user_id TEXT NOT NULL CHECK (meta_user_id ~ '^[0-9]{1,40}$'),
+  token_encrypted TEXT NOT NULL,
+  permissions TEXT[] NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'connected' CHECK (status IN ('connected', 'expired')),
+  connected_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  connected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ,
+  config_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS studio_meta_ad_accounts (
+  company_id UUID NOT NULL REFERENCES studio_meta_ads_connections(company_id) ON DELETE CASCADE,
+  ad_account_id TEXT NOT NULL CHECK (ad_account_id ~ '^[0-9]{1,40}$'),
+  name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 120),
+  account_status INTEGER,
+  currency CHAR(3) CHECK (currency IS NULL OR currency ~ '^[A-Z]{3}$'),
+  timezone_name TEXT CHECK (char_length(timezone_name) <= 100),
+  business_id TEXT CHECK (business_id IS NULL OR business_id ~ '^[0-9]{1,40}$'),
+  business_name TEXT CHECK (business_name IS NULL OR char_length(business_name) <= 120),
+  selected BOOLEAN NOT NULL DEFAULT false,
+  last_seen_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (company_id, ad_account_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_meta_ad_accounts_selected
+  ON studio_meta_ad_accounts (company_id, selected) WHERE selected;
+
+ALTER TABLE studio_paid_promotion_briefs
+  DROP CONSTRAINT IF EXISTS studio_paid_promotion_briefs_location_fields_check;
+ALTER TABLE studio_paid_promotion_briefs
+  ADD CONSTRAINT studio_paid_promotion_briefs_location_fields_check CHECK (
+    (ad_account_id IS NULL AND location_key IS NULL AND location_type IS NULL AND location_name IS NULL
+      AND location_country_code IS NULL AND location_country_name IS NULL AND location_region IS NULL)
+    OR
+    (ad_account_id IS NOT NULL AND location_key IS NOT NULL AND location_type IS NOT NULL
+      AND location_type IN ('city', 'region') AND location_name IS NOT NULL
+      AND location_country_code IS NOT NULL AND location_country_code ~ '^[A-Z]{2}$'
+      AND location_country_name IS NOT NULL)
+  );
 
 CREATE TABLE IF NOT EXISTS studio_reel_preparations (
   company_id UUID NOT NULL,
