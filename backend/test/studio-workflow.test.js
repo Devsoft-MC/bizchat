@@ -480,10 +480,11 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
           { permission: 'ads_read', status: 'granted' },
         ] });
       case '/v27.0/me/adaccounts':
+        assert.equal(url.searchParams.get('fields'), 'id,name,account_status,currency,timezone_name');
         return Response.json({ data: refreshed ? [
           { id: 'act_503', name: 'New account', account_status: 1, currency: 'CAD', timezone_name: 'America/Toronto' },
         ] : [
-          { id: 'act_501', name: 'Active account', account_status: 1, currency: 'INR', timezone_name: 'America/New_York', business: { id: '601', name: 'Test Business' } },
+          { id: 'act_501', name: 'Active account', account_status: 1, currency: 'INR', timezone_name: 'America/New_York' },
           { id: 'act_502', name: 'Restricted account', account_status: 2, currency: 'USD' },
         ] });
       case '/v27.0/search':
@@ -571,7 +572,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.throws(() => decryptToken(adsConnection.token_encrypted, otherCompany.id));
   const adsState = (await api(admin, 'get', '/meta-ads').expect(200)).body;
   assert.equal(adsState.accounts.length, 2);
-  assert.equal(adsState.accounts.find(({ ad_account_id }) => ad_account_id === '501').business_name, 'Test Business');
+  assert.equal(adsState.accounts.find(({ ad_account_id }) => ad_account_id === '501').business_name, null);
   await api(admin, 'put', '/meta-ads/accounts/502').send({ selected: true }).expect(404);
   await api(outsider, 'put', '/meta-ads/accounts/501').send({ selected: true }).expect(404);
   await api(admin, 'put', '/meta-ads/accounts/501').send({ selected: true }).expect(200, { ad_account_id: '501', selected: true });

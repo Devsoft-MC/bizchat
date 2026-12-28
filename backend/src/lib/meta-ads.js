@@ -91,7 +91,7 @@ export async function connectMetaAds(code) {
     const { data = [], paging } = await request('me/adaccounts', {
       token: longLived.access_token,
       params: {
-        fields: 'id,name,account_status,currency,timezone_name,business{id,name}',
+        fields: 'id,name,account_status,currency,timezone_name',
         limit: '100', ...(after ? { after } : {}),
       },
     });
@@ -125,7 +125,7 @@ export async function listMetaAdsAccounts(token) {
   const cursors = new Set();
   do {
     const { data = [], paging } = await request('me/adaccounts', {
-      token, params: { fields: 'id,name,account_status,currency,timezone_name,business{id,name}', limit: '100', ...(after ? { after } : {}) },
+      token, params: { fields: 'id,name,account_status,currency,timezone_name', limit: '100', ...(after ? { after } : {}) },
     });
     for (const item of data) {
       accounts.push({
