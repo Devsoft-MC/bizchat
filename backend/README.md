@@ -108,7 +108,7 @@ taken from the signed JWT and is never accepted from client request data.
 
 ## Studio workflow verification
 
-Apply migrations 007 through 021 before deploying the Studio backend to an existing database.
+Apply migrations 007 through 022 before deploying the Studio backend to an existing database.
 Publishers can schedule manual posting and record the live HTTPS link in Studio.
 For a connected Instagram account, they can also publish an approved destination immediately or schedule it for automatic publishing.
 
@@ -156,10 +156,19 @@ settings at a disposable database cluster, then run `STUDIO_TEST_DATABASE=studio
 from `backend/`. Use a database with the current schema already installed. The test rolls back
 its fixtures and mocks the transcription provider.
 
-Paid promotion briefs are planning-only records saved per approved destination. They capture an
-objective, country and area name, optional radius, proposed total budget/currency, call to action,
-and schedule. They are not submitted to Meta and cannot create or spend on ads. Meta Ads account
-authorization and selection are available to organization admins, and authorized publishers can
-search and save canonical city/region targets. Radius support in the brief remains planning-only;
-Meta spend consent, ad creation, and reporting are not implemented. The saved admin approval is an
-internal workflow record only, not a Meta-side spend authorization.
+Paid promotion briefs capture the objective, audience location, optional city radius, budget, call
+to action, and schedule. Publishers can request a Meta audience estimate from a saved Facebook or
+Instagram brief. Organization admins can use a selected ad account with `ads_read` to see campaign
+impressions, reach, clicks, and spend.
+
+To enable paused Facebook boost testing, set `STUDIO_META_ADS_TEST_ACCOUNT_ID` to the numeric ID of
+the authorized test ad account and `STUDIO_META_ADS_TEST_BUDGET_MINOR` to its maximum lifetime
+budget in the account's minor currency units. Leaving either setting blank disables creation.
+Use the connected Facebook Page's published `PageID_PostID`, an approved Awareness brief for the
+test account with a verified city or region and a future schedule, and a post outside Meta's Special
+Ad Categories. Studio creates the campaign, ad set, and ad as paused. The creative uses the existing
+Page post. The ad set uses the approved lifetime budget, schedule, and geography for Facebook.
+
+If Meta setup stalls or fails, use the Studio setup reference to find the objects in Ads Manager
+and reconcile the saved IDs before creating a replacement. Studio keeps one setup record per
+destination and submits no automatic retries after a write could have reached Meta.

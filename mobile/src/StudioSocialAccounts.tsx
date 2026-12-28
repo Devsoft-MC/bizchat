@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
   completeStudioMetaAdsConnection, completeStudioPublishingConnection, createStudioSocialAccount, disconnectStudioMetaAds, disconnectStudioPublishing,
-  getStudioMetaAds, getStudioSocialAccounts, refreshStudioMetaAdsAccounts, removeStudioSocialAccount, selectStudioMetaAdsAccount,
+  getStudioCampaignReport, getStudioMetaAds, getStudioSocialAccounts, refreshStudioMetaAdsAccounts, removeStudioSocialAccount, selectStudioMetaAdsAccount,
   setStudioSocialAccountRole, startStudioPublishingConnection, studioPlatformLabels,
   startStudioMetaAdsConnection, type StudioAccountRole, type StudioMember, type StudioMetaAdsState, type StudioPlatform,
-  type StudioPublishingPlatform, type StudioSocialAccount,
+  type StudioCampaignReport, type StudioCampaignReportPeriod, type StudioPublishingPlatform, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 
@@ -264,7 +264,7 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
             {metaAds?.connection.connected ? metaAds.connection.expired ? 'Connection expired; reconnect to refresh accounts.' : 'Organization-level Meta Ads connection is active.'
               : 'Connect this organization’s Meta Ads account to view eligible ad accounts.'}
           </Text>
-          <Text style={{ color: theme.muted }}>This connection only lists and saves account selections. It does not create campaigns, publish ads, or spend money.</Text>
+          <Text style={{ color: theme.muted }}>Select an ad account to plan promotions and view campaign performance.</Text>
           {!metaAds?.configured ? <Text style={{ color: theme.muted }}>Meta Ads Login for Business is not configured on the server yet.</Text> : null}
           <View style={styles.row}>
             {metaAds?.configured ? <Pressable accessibilityRole="button" disabled={saving} onPress={() => void connectMetaAds()} style={styles.action}>
@@ -294,6 +294,8 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
                   <Switch accessibilityLabel={`Select ${account.name} for future campaign setup`} disabled={saving || !active}
                     value={account.selected} onValueChange={(selected) => void updateMetaAdsSelection(account.ad_account_id, selected)} />
                 </View>
+                {account.selected && active && metaAds.connection.permissions.includes('ads_read')
+                  ? <CampaignReport token={token} accountId={account.ad_account_id} /> : null}
               </View>;
             }) : null}
         </View>
@@ -409,6 +411,65 @@ export default function StudioSocialAccounts({ token, canManage, members }: {
       ) : null}
     </View>
   );
+}
+
+const reportPeriods = [
+  ['last_7d', 'Last 7 days'], ['last_30d', 'Last 30 days'], ['last_90d', 'Last 90 days'],
+] as const;
+
+function CampaignReport({ token, accountId }: { token: string; accountId: string }) {
+  const { theme } = useTheme();
+  const [period, setPeriod] = useState<StudioCampaignReportPeriod>('last_30d');
+  const [campaigns, setCampaigns] = useState<StudioCampaignReport[]>();
+  const [next, setNext] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function load(range: StudioCampaignReportPeriod, after?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setPeriod(range);
+    if (!after) {
+      setCampaigns(undefined);
+      setNext(null);
+    }
+    try {
+      const result = await getStudioCampaignReport(token, accountId, range, after);
+      setCampaigns((previous) => after && previous
+        ? [...previous, ...result.campaigns.filter(({ id }) => !previous.some((row) => row.id === id))]
+        : result.campaigns);
+      setNext(result.next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load campaign performance.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <View style={styles.section}>
+    <Text style={[styles.label, { color: theme.text }]}>Campaign performance</Text>
+    <View style={styles.platforms}>
+      {reportPeriods.map(([value, label]) => <Pressable key={value} accessibilityRole="button"
+        accessibilityLabel={`Campaign performance · ${label}`} accessibilityState={{ selected: campaigns !== undefined && period === value, disabled: busy }}
+        style={styles.action} disabled={busy} onPress={() => void load(value)}>
+        <Text style={{ color: theme.accent }}>{label}</Text>
+      </Pressable>)}
+    </View>
+    {busy ? <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>Loading campaign performance…</Text> : null}
+    {error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text> : null}
+    {campaigns?.length === 0 ? <Text style={{ color: theme.muted }}>Meta returned no campaign activity for this period.</Text> : null}
+    {campaigns?.map((campaign) => <View key={campaign.id} style={[styles.member, { borderColor: theme.border }]}>
+      <Text style={[styles.label, { color: theme.text }]}>{campaign.name}</Text>
+      <Text style={{ color: theme.muted }}>
+        {campaign.impressions ?? '—'} impressions · {campaign.reach ?? '—'} reach · {campaign.clicks ?? '—'} clicks
+      </Text>
+      <Text style={{ color: theme.muted }}>Spend {campaign.spend ?? '—'}{campaign.currency ? ` ${campaign.currency}` : ''}</Text>
+    </View>)}
+    {next ? <Pressable accessibilityRole="button" style={styles.action} disabled={busy} onPress={() => void load(period, next)}>
+      <Text style={{ color: theme.accent }}>Load more campaigns</Text>
+    </Pressable> : null}
+  </View>;
 }
 
 const styles = StyleSheet.create({

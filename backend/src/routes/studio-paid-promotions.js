@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { env } from '../config/env.js';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { decryptToken } from '../lib/instagram.js';
-import { MetaAdsError, searchMetaAdsLocations } from '../lib/meta-ads.js';
+import { createPausedFacebookBoost, estimateMetaAdsAudience, MetaAdsError, searchMetaAdsLocations, verifyMetaFacebookBoost } from '../lib/meta-ads.js';
 import { validate } from '../middleware/validate.js';
 
 const params = z.object({ destinationId: z.string().uuid() });
@@ -41,6 +42,12 @@ const locationSearchInput = z.object({
   query: z.string().trim().min(2).max(80),
 });
 const approvalInput = z.object({ version: z.number().int().positive(), confirm: z.literal(true) });
+const estimateInput = z.object({ version: z.number().int().positive() });
+const pausedBoostInput = estimateInput.extend({
+  storyId: z.string().trim().regex(/^\d{1,40}_\d{1,40}$/),
+  confirmPaused: z.literal(true),
+  outsideSpecialAdCategories: z.literal(true),
+});
 const revokeInput = z.object({ reason: z.string().trim().min(5).max(500) });
 
 const accountAccess = `($3::boolean OR EXISTS (
@@ -55,7 +62,160 @@ function requireStudio(request) {
   }
 }
 
+function requireBoostAdmin(request) {
+  requireStudio(request);
+  if (request.studio.role !== 'company_admin') {
+    throw new AppError(403, 'forbidden', 'Only an organization admin can create or inspect a paused Facebook boost.');
+  }
+}
+
+const pausedBoostPath = '/post-destinations/:destinationId/paid-promotion/paused-boost';
+const boostFields = 'id, ad_account_id, story_id, state, campaign_id, ad_set_id, creative_id, ad_id, updated_at';
+
+const eligibleBoost = `
+  SELECT a.id AS approval_id, a.approved_snapshot, b.ad_account_id, b.currency, c.token_encrypted
+  FROM studio_post_destinations d
+  JOIN studio_paid_promotion_briefs b ON b.company_id = d.company_id AND b.destination_id = d.id
+  JOIN studio_paid_promotion_approvals a ON a.company_id = d.company_id AND a.destination_id = d.id
+    AND a.approved_version = d.version AND a.revoked_at IS NULL
+  JOIN studio_meta_ads_connections c ON c.company_id = d.company_id AND c.status = 'connected'
+    AND (c.expires_at IS NULL OR c.expires_at > now()) AND 'ads_management' = ANY(c.permissions)
+  JOIN studio_meta_ad_accounts ma ON ma.company_id = d.company_id AND ma.ad_account_id = b.ad_account_id
+    AND ma.selected AND ma.account_status = 1 AND ma.last_seen_at IS NOT NULL AND ma.currency = b.currency
+  JOIN studio_social_accounts s ON s.company_id = d.company_id AND s.id = d.account_id AND s.platform = 'facebook'
+  JOIN studio_social_connections page ON page.company_id = s.company_id AND page.account_id = s.id AND page.status = 'connected'
+    AND (page.expires_at IS NULL OR page.expires_at > now())
+  WHERE d.company_id = $1 AND d.id = $2 AND d.version = $3 AND d.status = 'approved'
+    AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND b.ad_account_id = $4
+    AND b.budget_minor <= $5 AND page.provider_user_id = split_part($6, '_', 1)
+    AND b.objective = 'awareness' AND b.starts_at > now()
+    AND b.location_key IS NOT NULL AND b.location_type IN ('city', 'region')
+    AND b.location_country_code = b.country_code
+`;
+
 export function addStudioPaidPromotionRoutes(router, db) {
+  async function readBoost(companyId, destinationId) {
+    const { rows: [boost] } = await db.query(
+      `SELECT ${boostFields} FROM studio_paid_promotion_runs WHERE company_id = $1 AND destination_id = $2`,
+      [companyId, destinationId]
+    );
+    return boost ?? null;
+  }
+
+  router.get(pausedBoostPath, validate(params, 'params'), asyncHandler(async (request, response) => {
+    requireBoostAdmin(request);
+    const { destinationId } = request.params;
+    const companyId = request.studio.id;
+    const boost = await readBoost(companyId, destinationId);
+    let testAccountId = null;
+    if (env.STUDIO_META_ADS_TEST_ACCOUNT_ID && env.STUDIO_META_ADS_TEST_BUDGET_MINOR) {
+      const { rows: [account] } = await db.query(
+        `SELECT ad_account_id FROM studio_meta_ad_accounts
+         WHERE company_id = $1 AND ad_account_id = $2 AND selected AND account_status = 1 AND last_seen_at IS NOT NULL`,
+        [companyId, env.STUDIO_META_ADS_TEST_ACCOUNT_ID]
+      );
+      testAccountId = account?.ad_account_id ?? null;
+    }
+    response.setHeader('Cache-Control', 'no-store');
+    response.json({ boost, testAccountId });
+  }));
+
+  router.post(pausedBoostPath, validate(params, 'params'), validate(pausedBoostInput), asyncHandler(async (request, response) => {
+    requireBoostAdmin(request);
+    const accountId = env.STUDIO_META_ADS_TEST_ACCOUNT_ID;
+    const cap = env.STUDIO_META_ADS_TEST_BUDGET_MINOR;
+    if (!accountId || !cap) throw new AppError(503, 'meta_ads_test_unconfigured', 'A Meta test ad account and test budget limit must be configured.');
+    const companyId = request.studio.id;
+    const { destinationId } = request.params;
+    const { storyId, version } = request.body;
+    const values = [companyId, destinationId, version, accountId, cap, storyId];
+    response.setHeader('Cache-Control', 'no-store');
+    const existing = await readBoost(companyId, destinationId);
+    if (existing) return response.json({ boost: existing });
+
+    const { rows: [eligible] } = await db.query(eligibleBoost, values);
+    if (!eligible) throw new AppError(409, 'promotion_not_ready', 'Use an approved Awareness brief for the configured test account, within its budget cap, and a post from the connected Facebook Page.');
+    const token = decryptToken(eligible.token_encrypted, companyId);
+    try {
+      await verifyMetaFacebookBoost(token, { accountId, currency: eligible.currency, storyId });
+    } catch (error) {
+      if (!(error instanceof MetaAdsError)) throw error;
+      throw new AppError(error.expired ? 409 : 502, 'meta_ads_boost_preflight', error.message);
+    }
+
+    // Claim once before any Meta write. An unknown outcome must never cause a duplicate ad.
+    const { rows: [run] } = await db.query(
+      `WITH eligible AS (${eligibleBoost})
+       INSERT INTO studio_paid_promotion_runs
+         (company_id, destination_id, approval_id, requested_by, ad_account_id, story_id, approved_snapshot)
+       SELECT $1, $2, approval_id, $7, ad_account_id, $6, approved_snapshot
+       FROM eligible WHERE approval_id = $8 AND token_encrypted = $9
+       ON CONFLICT (company_id, destination_id) DO NOTHING
+       RETURNING id, ad_account_id, story_id, approved_snapshot`,
+      [...values, request.auth.sub, eligible.approval_id, eligible.token_encrypted]
+    );
+    if (!run) {
+      const boost = await readBoost(companyId, destinationId);
+      if (boost) return response.json({ boost });
+      throw new AppError(409, 'promotion_changed', 'The brief or Meta connection changed. Reload the brief and check its approval.');
+    }
+    try {
+      await createPausedFacebookBoost(token, run, async (field, id) => {
+        if (!['campaign_id', 'ad_set_id', 'creative_id', 'ad_id'].includes(field)) throw new Error('Unknown Meta object field');
+        await db.query(
+          `UPDATE studio_paid_promotion_runs SET ${field} = $3, updated_at = now() WHERE company_id = $1 AND id = $2`,
+          [companyId, run.id, id]
+        );
+      });
+    } catch (error) {
+      await db.query(
+        "UPDATE studio_paid_promotion_runs SET state = 'needs_review', updated_at = now() WHERE company_id = $1 AND id = $2",
+        [companyId, run.id]
+      );
+      if (!(error instanceof MetaAdsError)) throw error;
+      throw new AppError(502, 'meta_ads_boost_needs_review', `${error.message} Check Ads Manager before attempting another boost.`);
+    }
+    await db.query(
+      "UPDATE studio_paid_promotion_runs SET state = 'created_paused', updated_at = now() WHERE company_id = $1 AND id = $2",
+      [companyId, run.id]
+    );
+    return response.status(201).json({ boost: await readBoost(companyId, destinationId) });
+  }));
+
+  router.post('/post-destinations/:destinationId/paid-promotion/audience', validate(params, 'params'),
+    validate(estimateInput), asyncHandler(async (request, response) => {
+      requireStudio(request);
+      const companyId = request.studio.id;
+      const { rows: [target] } = await db.query(
+        `SELECT b.ad_account_id, b.objective, b.location_type, b.location_key, b.radius_km, s.platform, c.token_encrypted
+         FROM studio_post_destinations d
+         JOIN studio_social_accounts s ON s.company_id = d.company_id AND s.id = d.account_id
+         JOIN studio_paid_promotion_briefs b ON b.company_id = d.company_id AND b.destination_id = d.id
+         JOIN studio_meta_ads_connections c ON c.company_id = d.company_id AND c.status = 'connected'
+           AND (c.expires_at IS NULL OR c.expires_at > now())
+         JOIN studio_meta_ad_accounts a ON a.company_id = d.company_id AND a.ad_account_id = b.ad_account_id
+           AND a.selected AND a.account_status = 1 AND a.last_seen_at IS NOT NULL
+         WHERE d.company_id = $1 AND d.id = $5 AND d.version = $6 AND d.status = 'approved'
+           AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND ${accountAccess}
+           AND s.platform IN ('facebook', 'instagram') AND b.location_key IS NOT NULL
+           AND b.location_type IN ('city', 'region') AND b.location_country_code = b.country_code`,
+        [companyId, request.auth.sub, request.studio.role === 'company_admin', ['publisher'],
+          request.params.destinationId, request.body.version]
+      );
+      if (!target) throw notFound('A current Facebook or Instagram paid brief with a selected ad account and verified location is required.');
+      try {
+        const estimate = await estimateMetaAdsAudience(decryptToken(target.token_encrypted, companyId), {
+          accountId: target.ad_account_id, objective: target.objective, platform: target.platform,
+          locationType: target.location_type, locationKey: target.location_key, radiusKm: target.radius_km,
+        });
+        response.setHeader('Cache-Control', 'no-store');
+        response.json({ estimate });
+      } catch (error) {
+        if (!(error instanceof MetaAdsError)) throw error;
+        throw new AppError(error.expired ? 409 : 502, 'meta_ads_audience', error.message);
+      }
+    }));
+
   router.get('/post-destinations/:destinationId/paid-promotion/accounts', validate(params, 'params'), asyncHandler(async (request, response) => {
     requireStudio(request);
     const { rows } = await db.query(

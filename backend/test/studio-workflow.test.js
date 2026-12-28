@@ -36,6 +36,8 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   process.env.STUDIO_INSTAGRAM_CONFIG_ID = '456';
   process.env.STUDIO_FACEBOOK_CONFIG_ID = '457';
   process.env.STUDIO_META_ADS_CONFIG_ID = '458';
+  process.env.STUDIO_META_ADS_TEST_ACCOUNT_ID = '501';
+  process.env.STUDIO_META_ADS_TEST_BUDGET_MINOR = '300000';
   process.env.STUDIO_SOCIAL_TOKEN_KEY = '12'.repeat(32);
   const { createApp } = await import('../src/app.js');
   const { publishDue } = await import('../src/lib/studio-publisher.js');
@@ -465,6 +467,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
     .send({ code: 'code', state: adsLogin.searchParams.get('state') }).expect(400);
   let grantAds = false;
   let refreshed = false;
+  let rejectAdSet = false;
   const adsMeta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
     const url = new URL(resource);
     assert.equal(url.origin, 'https://graph.facebook.com');
@@ -498,6 +501,56 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
         ] });
       case '/v27.0/me':
         return Response.json({ id: '401' });
+      case '/v27.0/act_501/insights': {
+        assert.equal(options.method ?? 'GET', 'GET');
+        assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
+        assert.equal(url.searchParams.get('level'), 'campaign');
+        assert.equal(url.searchParams.get('date_preset'), 'last_7d');
+        const after = url.searchParams.get('after');
+        return Response.json(after ? { data: [] } : {
+          data: [{ campaign_id: '701', campaign_name: 'Example', account_currency: 'INR', reach: '200', spend: '30.25' }],
+          paging: { next: 'https://graph.facebook.com/ignored', cursors: { after: 'cursor+/=' } },
+        });
+      }
+      case '/v27.0/act_501/delivery_estimate':
+        assert.equal(options.method ?? 'GET', 'GET');
+        assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
+        assert.equal(url.searchParams.get('optimization_goal'), 'REACH');
+        assert.deepEqual(JSON.parse(url.searchParams.get('targeting_spec')), {
+          geo_locations: { cities: [{ key: '12345', radius: 15, distance_unit: 'kilometer' }] },
+          publisher_platforms: ['instagram'],
+        });
+        return Response.json({ data: [{ estimate_ready: true, estimate_mau_lower_bound: 500, estimate_mau_upper_bound: 1000 }] });
+      case '/v27.0/act_501':
+        assert.equal(options.method ?? 'GET', 'GET');
+        return Response.json({ account_status: 1, currency: 'INR' });
+      case '/v27.0/301_303':
+        assert.equal(options.method ?? 'GET', 'GET');
+        return Response.json({ id: '301_303', is_published: true });
+      case '/v27.0/act_501/campaigns':
+        assert.equal(options.method, 'POST');
+        assert.equal(options.body.get('objective'), 'OUTCOME_AWARENESS');
+        assert.equal(options.body.get('status'), 'PAUSED');
+        assert.equal(options.body.get('special_ad_categories'), '[]');
+        assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
+        return Response.json({ id: '711' });
+      case '/v27.0/act_501/adsets':
+        assert.equal(options.body.get('status'), 'PAUSED');
+        assert.equal(options.body.get('lifetime_budget'), '250000');
+        assert.equal(options.body.get('start_time'), campaignStart);
+        assert.equal(options.body.get('end_time'), campaignEnd);
+        assert.deepEqual(JSON.parse(options.body.get('targeting')), {
+          geo_locations: { cities: [{ key: '12345', radius: 15, distance_unit: 'kilometer' }] },
+          publisher_platforms: ['facebook'],
+        });
+        return rejectAdSet ? Response.json({ error: { code: 100 } }, { status: 400 }) : Response.json({ id: '712' });
+      case '/v27.0/act_501/adcreatives':
+        assert.equal(options.body.get('object_story_id'), '301_303');
+        return Response.json({ id: '713' });
+      case '/v27.0/act_501/ads':
+        assert.equal(options.body.get('status'), 'PAUSED');
+        assert.deepEqual(JSON.parse(options.body.get('creative')), { creative_id: '713' });
+        return Response.json({ id: '714' });
       default:
         throw new Error(`Unexpected Meta Ads path ${url.pathname}`);
     }
@@ -522,6 +575,15 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   await api(admin, 'put', '/meta-ads/accounts/502').send({ selected: true }).expect(404);
   await api(outsider, 'put', '/meta-ads/accounts/501').send({ selected: true }).expect(404);
   await api(admin, 'put', '/meta-ads/accounts/501').send({ selected: true }).expect(200, { ad_account_id: '501', selected: true });
+  const reportPath = '/meta-ads/accounts/501/insights?period=last_7d';
+  await api(editor, 'get', reportPath).expect(403);
+  await api(outsider, 'get', reportPath).expect(404);
+  await api(admin, 'get', '/meta-ads/accounts/501/insights?period=invalid').expect(400);
+  await api(admin, 'get', reportPath).expect(200, {
+    campaigns: [{ id: '701', name: 'Example', currency: 'INR', impressions: null, reach: '200', clicks: null, spend: '30.25' }],
+    next: 'cursor+/=',
+  });
+  await api(admin, 'get', `${reportPath}&after=cursor%2B%2F%3D`).expect(200, { campaigns: [], next: null });
   const { body: { post: targetingPost } } = await upload(clip).expect(201);
   const { body: { id: targetingDestinationId } } = await api(admin, 'post', '/post-destinations')
     .send({ postId: targetingPost.id, accountId: second.id, caption: 'Area-targeted draft' }).expect(201);
@@ -550,6 +612,10 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal(savedTarget.body.brief.ad_account_id, '501');
   assert.equal(savedTarget.body.brief.location_key, '12345');
   assert.equal(savedTarget.body.brief.location_region, 'Karnataka');
+  const audiencePath = `${targetingPath}/paid-promotion/audience`;
+  await api(outsider, 'post', audiencePath).send({ version: 5 }).expect(404);
+  await api(admin, 'post', audiencePath).send({ version: 4 }).expect(404);
+  await api(admin, 'post', audiencePath).send({ version: 5 }).expect(200, { estimate: { lower: 500, upper: 1000 } });
   const approvalPath = `${targetingPath}/paid-promotion/approve`;
   await api(editor, 'post', approvalPath).send({ version: 5, confirm: true }).expect(403);
   const { body: firstApproval } = await api(admin, 'post', approvalPath).send({ version: 5, confirm: true }).expect(201);
@@ -585,7 +651,43 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   ), /Paid promotion approval snapshot is immutable/);
   await db.query('ROLLBACK TO SAVEPOINT approval_snapshot_immutability');
   await db.query('RELEASE SAVEPOINT approval_snapshot_immutability');
-  assert.equal(adsMeta.mock.callCount(), 12);
+  assert.equal(adsMeta.mock.callCount(), 15);
+  async function approvedFacebookBrief() {
+    const { body: { post: boostPost } } = await upload(clip).expect(201);
+    const { body: { id: destinationId } } = await api(admin, 'post', '/post-destinations')
+      .send({ postId: boostPost.id, accountId: facebook.id, caption: 'Paused boost brief' }).expect(201);
+    const path = `/post-destinations/${destinationId}`;
+    await api(admin, 'patch', path).send({ action: 'submit', version: 1 }).expect(200);
+    await api(admin, 'patch', path).send({ action: 'approve', version: 2 }).expect(200);
+    await api(admin, 'patch', path).send({ action: 'set_promotion_mode', promotionMode: 'paid', version: 3 }).expect(200);
+    await api(admin, 'put', `${path}/paid-promotion`).send({ ...locationBrief, version: 4 }).expect(200);
+    await api(admin, 'post', `${path}/paid-promotion/approve`).send({ version: 5, confirm: true }).expect(201);
+    return `${path}/paid-promotion/paused-boost`;
+  }
+  const boostPath = await approvedFacebookBrief();
+  const boostInput = { version: 5, storyId: '301_303', confirmPaused: true, outsideSpecialAdCategories: true };
+  await api(editor, 'post', boostPath).send(boostInput).expect(403);
+  await api(outsider, 'post', boostPath).send(boostInput).expect(409);
+  await api(admin, 'post', boostPath).send({ ...boostInput, version: 4 }).expect(409);
+  await api(admin, 'post', boostPath).send({ ...boostInput, storyId: '999_303' }).expect(409);
+  await api(admin, 'post', boostPath).send({ ...boostInput, confirmPaused: false }).expect(400);
+  const { body: { boost } } = await api(admin, 'post', boostPath).send(boostInput).expect(201);
+  assert.equal(boost.state, 'created_paused');
+  assert.equal(boost.ad_id, '714');
+  await api(admin, 'get', boostPath).expect(200, { boost, testAccountId: '501' });
+  await api(admin, 'post', boostPath).send(boostInput).expect(200, { boost });
+  await api(outsider, 'get', boostPath).expect(200, { boost: null, testAccountId: null });
+  assert.equal(adsMeta.mock.callCount(), 22);
+
+  const failedBoostPath = await approvedFacebookBrief();
+  rejectAdSet = true;
+  await api(admin, 'post', failedBoostPath).send(boostInput).expect(502);
+  const { body: { boost: partial } } = await api(admin, 'get', failedBoostPath).expect(200);
+  assert.equal(partial.state, 'needs_review');
+  assert.equal(partial.campaign_id, '711');
+  assert.equal(partial.ad_id, null);
+  await api(admin, 'post', failedBoostPath).send(boostInput).expect(200, { boost: partial });
+  assert.equal(adsMeta.mock.callCount(), 27);
   refreshed = true;
   await api(admin, 'post', '/meta-ads/refresh').expect(200, { accountsFound: 1 });
   const refreshedState = (await api(admin, 'get', '/meta-ads').expect(200)).body;
@@ -595,6 +697,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   await api(admin, 'delete', '/meta-ads').expect(204);
   assert.equal((await db.query('SELECT company_id FROM studio_meta_ads_connections WHERE company_id = $1', [company.id])).rowCount, 0);
   assert.equal((await api(admin, 'get', '/meta-ads').expect(200)).body.accounts.length, 0);
-  assert.equal(adsMeta.mock.callCount(), 13);
+  await api(admin, 'get', reportPath).expect(404);
+  assert.equal(adsMeta.mock.callCount(), 28);
   adsMeta.mock.restore();
 });

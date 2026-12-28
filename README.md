@@ -70,14 +70,14 @@ Read this section first. It is the latest record of the project, and where an ol
 
 ### Paid-promotion planning deployed on 27 December
 
-The live API can save a basic paid-promotion brief. The Meta Ads connection is unconfigured, and the application has no ad creation or spending workflow.
+The live API can save a paid-promotion brief. Meta Ads connection settings remain unconfigured in production by default. This release adds read-only audience estimates and campaign reporting, plus an explicitly confirmed test-only Facebook boost that creates campaign objects in the paused state. The boost route remains disabled unless a test ad account and budget cap are configured; no workflow activates ads or authorizes delivery or spend.
 
 1. **Organic vs. paid destination choice** — promotion route is stored per approved destination. Paid-selected destinations cannot be organically scheduled, auto-published, or manually marked as posted; the background publisher claims organic destinations only. Existing organic publishing remains in place.
 2. **Planning-only promotion brief** — stores objective, country/area, optional radius, proposed total budget/currency, call to action, and schedule. The radius is descriptive planning data only, not an applied Meta radius target.
 3. **Organization-scoped Meta Ads connection and account selection** — admin-only OAuth/account discovery, encrypted organization token storage, and selected-account inventory are implemented. The token is not sent to the mobile client.
 4. **Canonical city/region lookup** — authorized publishers can make a read-only Meta targeting-catalog search and save a returned city/region key with the brief. A successful lookup is not a delivery or audience guarantee.
 5. **Internal budget approval** — an organization admin can approve the exact saved brief version and proposed maximum budget. The approval is auditable, becomes non-current when the brief changes, and can be revoked with a reason. It is not Meta authorization or spend consent.
-6. **Schema and verification** — migrations 017–021 passed rehearsal against a disposable PostgreSQL database created from the pre-promotion schema, then applied successfully to production. The PostgreSQL workflow test covered basic briefs and used mocked Meta responses for account, targeting and approval checks. On live, the read-only preflight and public API readiness check passed, and all five published records were present after the API restart. The browser tests used fixtures. A signed-in production test of saving a brief remains pending.
+6. **Schema and verification** — migration 022 adds a company-scoped record for paused boost setup and Meta object IDs, including partial-failure reconciliation. It passed rehearsal against the pre-change schema. All 53 backend tests passed with the full PostgreSQL Studio workflow enabled, including mocked Meta account, reporting, audience, and paused-boost requests. Mobile typecheck and web export passed. Production Meta authorization and a signed-in production workflow test remain pending.
 
 Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes/studio-meta-ads.js`, `backend/src/routes/studio-paid-promotions.js`, `backend/src/routes/studio-post-destinations.js`, `backend/src/lib/studio-publisher.js`, `mobile/src/StudioPostDestinations.tsx`, `mobile/src/StudioSocialAccounts.tsx`, `mobile/src/api.ts`, `database/migrations/017_studio_destination_promotion_mode.sql` through `database/migrations/021_studio_paid_promotion_approvals.sql`, and `backend/test/studio-workflow.test.js`. The backend and database READMEs contain operational/API details.
 
@@ -96,10 +96,9 @@ Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes
 
 - [ ] Configure and verify the Meta Ads Login for Business configuration, callback URL, private backend environment, and real organization authorization. Do not read or expose `.env` secrets.
 - [ ] Complete Meta App Review and Marketing API access-tier approval for the required permissions. The last user-shared dashboard state showed `ads_management`, `ads_read`, and the access tier as staged/ready for testing, not submitted/approved. Business Verification was verified, but that alone does not grant API access.
-- [ ] Decide and explicitly authorize any actual campaign/ad creation, delivery, or spend workflow. Nothing currently calls Meta write endpoints; internal approval is not permission to charge an account. Before implementation, define billing/spend controls, limits, final confirmation, failure/retry policy, and audit requirements.
-- [ ] Implement and test Meta campaign/ad-set/ad creation and launch only after the previous approvals and product authorization are complete. Do not add these as part of setup or testing by assumption.
-- [ ] Decide whether radius targeting should be added: it is currently saved only in the planning brief and is not submitted to Meta.
-- [ ] Add campaign performance/reporting and post-launch management only after campaign creation is explicitly approved.
+- [ ] Decide whether to implement any workflow that activates paused ads, enables delivery, or incurs spend. The current boost creates campaign, ad-set, creative, and ad objects as paused only; no route activates them. Before adding activation, define spend controls, limits, final confirmation, failure/retry policy, and audit requirements.
+- [ ] Verify production Meta configuration and a signed-in organization workflow only after the app permissions, Login for Business configuration, callback, and test account are approved.
+- [ ] Reconcile any partial paused-boost setup in Ads Manager before manual action. Studio stores returned object IDs and will not automatically retry a write with an unknown outcome.
 
 ### Other deferred project work
 

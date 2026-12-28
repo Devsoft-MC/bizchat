@@ -2,12 +2,12 @@ import { createElement, useEffect, useState } from 'react';
 import { Alert, FlatList, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
 import {
-  approveStudioPaidPromotionBrief, downloadStudioDestinationMedia, getStudioPaidPromotionAccounts, getStudioPaidPromotionBrief, getStudioPostDestinations,
-  revokeStudioPaidPromotionApproval,
+  approveStudioPaidPromotionBrief, downloadStudioDestinationMedia, getStudioPaidAudienceEstimate, getStudioPaidPromotionAccounts, getStudioPaidPromotionBrief, getStudioPostDestinations,
+  createStudioPausedBoost, getStudioPausedBoost, revokeStudioPaidPromotionApproval,
   getStudioSocialAccounts, loadStudioDestinationMedia, saveStudioPaidPromotionBrief, searchStudioPaidPromotionLocations,
   studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
   type StudioAccountRole, type StudioDestinationAction, type StudioMetaAdsAccount, type StudioMetaAdsLocation, type StudioPaidPromotionApproval,
-  type StudioPostDestination, type StudioSocialAccount,
+  type StudioPausedBoost, type StudioPostDestination, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 import StudioCalendar from './StudioCalendar';
@@ -410,6 +410,11 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
   const [locationResults, setLocationResults] = useState<StudioMetaAdsLocation[]>([]);
   const [selectedLocation, setSelectedLocation] = useState<StudioMetaAdsLocation | null>(null);
   const [paidApproval, setPaidApproval] = useState<StudioPaidPromotionApproval | null>(null);
+  const [audienceEstimate, setAudienceEstimate] = useState<{ lower: number; upper: number } | null>();
+  const [pausedBoost, setPausedBoost] = useState<StudioPausedBoost | null>(null);
+  const [testAccountId, setTestAccountId] = useState<string | null>(null);
+  const [storyId, setStoryId] = useState('');
+  const [ordinaryAd, setOrdinaryAd] = useState(false);
   const [approvalReason, setApprovalReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -424,6 +429,9 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
   const instagramReel = item.platform === 'instagram' && item.media_type === 'video/mp4';
   const preparingReel = item.reel_preparation === 'queued' || item.reel_preparation === 'preparing';
   const format = item.media_type === 'video/mp4' ? (instagramReel ? 'Reel' : 'Video') : 'Photo';
+  const canPrepareBoost = admin && item.platform === 'facebook' && paidBrief === savedPaidBrief
+    && paidBrief.objective === 'awareness' && testAccountId === paidBrief.adAccountId
+    && paidApproval?.approved_version === item.version;
   const retryTime = item.publish_error && item.publish_state === 'processing' && item.publish_next_at
     ? dateFormat.format(new Date(item.publish_next_at)) : null;
 
@@ -442,8 +450,18 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
   }
 
   const apply = (action: StudioDestinationAction) => void run(() => updateStudioPostDestination(token, item, action));
+  async function refreshPausedBoost() {
+    const result = await getStudioPausedBoost(token, item.id);
+    setPausedBoost(result.boost);
+    setTestAccountId(result.testAccountId);
+  }
   async function openPaidBrief() {
     await run(async () => {
+      setAudienceEstimate(undefined);
+      setPausedBoost(null);
+      setTestAccountId(null);
+      setStoryId('');
+      setOrdinaryAd(false);
       const result = await getStudioPaidPromotionBrief(token, item.id);
       const brief = result.brief;
       setPaidApproval(result.approval);
@@ -470,7 +488,28 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
       setPaidBrief(formValues);
       setSavedPaidBrief(brief ? formValues : null);
       setForm('paid');
+      if (admin && item.platform === 'facebook') await refreshPausedBoost();
     }, false);
+  }
+  function preparePausedBoost() {
+    if (!canPrepareBoost || !ordinaryAd || !/^\d{1,40}_\d{1,40}$/.test(storyId.trim())) return;
+    const confirm = () => void run(async () => {
+      try {
+        const { boost } = await createStudioPausedBoost(token, item.id, item.version, storyId.trim());
+        setPausedBoost(boost);
+      } catch (cause) {
+        await refreshPausedBoost().catch(() => {});
+        throw cause;
+      }
+    }, false);
+    const prompt = `Use Facebook post ${storyId.trim()} as it appears on the Page and create a paused campaign in Meta test account ${testAccountId}?`;
+    if (Platform.OS === 'web') {
+      if (window.confirm(prompt)) confirm();
+    } else {
+      Alert.alert('Create paused Facebook boost', prompt, [
+        { text: 'Cancel', style: 'cancel' }, { text: 'Create paused boost', onPress: confirm },
+      ]);
+    }
   }
   async function savePaidBrief() {
     if (!paidBrief.countryCode || !paidBrief.areaName.trim()) throw new Error('Select a country and enter a city or region.');
@@ -661,6 +700,19 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
                 onChange={(startsAt) => setPaidBrief({ ...paidBrief, startsAt, endsAt: paidBrief.endsAt > startsAt ? paidBrief.endsAt : '' })} />
               <CampaignTime label="Campaign end" value={paidBrief.endsAt} minimum={paidBrief.startsAt || localInput(new Date(Date.now() + 60_000))} disabled={busy}
                 onChange={(endsAt) => setPaidBrief({ ...paidBrief, endsAt })} />
+              {paidBrief === savedPaidBrief && selectedLocation && (item.platform === 'facebook' || item.platform === 'instagram')
+                && paidAccounts.some(({ ad_account_id }) => ad_account_id === paidBrief.adAccountId) ? <View style={styles.field}>
+                  {action('Estimate Meta audience', () => void run(async () => {
+                    setAudienceEstimate(undefined);
+                    const { estimate } = await getStudioPaidAudienceEstimate(token, item.id, item.version);
+                    setAudienceEstimate(estimate);
+                  }, false))}
+                  {audienceEstimate !== undefined ? <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
+                    {audienceEstimate
+                      ? `Meta estimates ${audienceEstimate.lower.toLocaleString()}–${audienceEstimate.upper.toLocaleString()} monthly active people for this audience. Actual reach will vary.`
+                      : 'Meta has no audience estimate for these settings.'}
+                  </Text> : null}
+                </View> : null}
               <View style={[styles.approval, { borderColor: theme.border }]}>
                 <Text style={[styles.title, { color: theme.headerText }]}>Internal budget approval</Text>
                 <Text style={{ color: theme.muted }}>This records an internal acknowledgement of the saved plan only. It does not create an ad or authorize a Meta charge.</Text>
@@ -680,6 +732,30 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
                   <Text style={{ color: theme.accent }}>Approve exact saved plan and proposed maximum budget</Text>
                 </Pressable> : <Text style={{ color: theme.muted }}>An organization admin can approve a saved brief with a verified Meta location, an active ad account and a future start.</Text>}
               </View>
+              {admin && item.platform === 'facebook' && (pausedBoost || canPrepareBoost) ? <View style={[styles.approval, { borderColor: theme.border }]}>
+                <Text style={[styles.title, { color: theme.headerText }]}>Paused Facebook boost</Text>
+                {pausedBoost ? <>
+                  <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
+                    {pausedBoost.state === 'created_paused' ? 'Created in Meta as paused.'
+                      : pausedBoost.state === 'needs_review' ? 'Setup did not finish. Check the Meta ad account before creating another boost.'
+                        : 'Setup is in progress or awaiting reconciliation.'}
+                  </Text>
+                  <Text selectable style={{ color: theme.muted }}>Setup reference {pausedBoost.id} · Meta account {pausedBoost.ad_account_id}</Text>
+                  {pausedBoost.campaign_id ? <Text selectable style={{ color: theme.muted }}>Campaign ID {pausedBoost.campaign_id}</Text> : null}
+                  {pausedBoost.state !== 'created_paused'
+                    ? action('Refresh boost status', () => void run(refreshPausedBoost, false)) : null}
+                </> : <>
+                  <Text style={{ color: theme.muted }}>Use a published post from the connected Facebook Page. The ad uses the post’s existing creative and call to action.</Text>
+                  <TextInput accessibilityLabel="Facebook Page post ID" value={storyId} onChangeText={setStoryId}
+                    editable={!busy} maxLength={81} placeholder="PageID_PostID" placeholderTextColor={theme.muted}
+                    style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+                  <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: ordinaryAd, disabled: busy }}
+                    disabled={busy} onPress={() => setOrdinaryAd(!ordinaryAd)} style={[styles.button, { borderColor: theme.border }]}>
+                    <Text style={{ color: theme.text }}>{ordinaryAd ? '✓ ' : ''}This ad is outside Meta’s Special Ad Categories.</Text>
+                  </Pressable>
+                  {action('Create paused boost in Meta', preparePausedBoost, busy || !ordinaryAd || !/^\d{1,40}_\d{1,40}$/.test(storyId.trim()))}
+                </>}
+              </View> : null}
           </> : <>
             <Text style={{ color: theme.text }}>{inputLabel}</Text>
             <TextInput accessibilityLabel={inputLabel}

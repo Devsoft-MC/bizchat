@@ -3,12 +3,16 @@ import { env } from '../config/env.js';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError } from '../lib/errors.js';
 import { decryptToken, encryptToken, readMetaAdsState } from '../lib/instagram.js';
-import { connectMetaAds, listMetaAdsAccounts, metaAdsConfigured, MetaAdsError, authorizeMetaAdsUrl } from '../lib/meta-ads.js';
+import { connectMetaAds, listMetaAdsAccounts, metaAdsConfigured, MetaAdsError, authorizeMetaAdsUrl, readMetaCampaignInsights } from '../lib/meta-ads.js';
 import { validate } from '../middleware/validate.js';
 
 const completeInput = z.object({ code: z.string().min(1).max(2048), state: z.string().min(1).max(2048) });
 const selectionInput = z.object({ selected: z.boolean() });
 const accountParams = z.object({ adAccountId: z.string().regex(/^\d{1,40}$/) });
+const insightsQuery = z.object({
+  period: z.enum(['last_7d', 'last_30d', 'last_90d']),
+  after: z.string().min(1).max(2048).optional(),
+});
 
 function assertAdsAdmin(request) {
   if (!request.studio.enabled || request.studio.role !== 'company_admin') {
@@ -31,6 +35,35 @@ function requireConfigured(_request, _response, next) {
 }
 
 export function addStudioMetaAdsRoutes(router, db) {
+  router.get('/meta-ads/accounts/:adAccountId/insights', requireAdsAdmin, validate(accountParams, 'params'),
+    asyncHandler(async (request, response) => {
+      const query = insightsQuery.safeParse(request.query);
+      if (!query.success) throw new AppError(400, 'validation_error', 'Choose a valid campaign reporting period and cursor.');
+      const companyId = request.studio.id;
+      const { adAccountId } = request.params;
+      const { rows: [connection] } = await db.query(
+        `SELECT c.token_encrypted, c.permissions
+         FROM studio_meta_ads_connections c
+         JOIN studio_meta_ad_accounts a ON a.company_id = c.company_id AND a.ad_account_id = $2
+           AND a.selected AND a.last_seen_at IS NOT NULL
+         WHERE c.company_id = $1 AND c.status = 'connected'
+           AND (c.expires_at IS NULL OR c.expires_at > now())`,
+        [companyId, adAccountId]
+      );
+      if (!connection) throw new AppError(404, 'meta_ads_account_unavailable', 'Select a current Meta ad account to view its reports.');
+      if (!connection.permissions.includes('ads_read')) {
+        throw new AppError(409, 'meta_ads_read_required', 'Reconnect Meta Ads and grant ads_read to view campaign performance.');
+      }
+      try {
+        const report = await readMetaCampaignInsights(decryptToken(connection.token_encrypted, companyId), adAccountId, query.data);
+        response.setHeader('Cache-Control', 'no-store');
+        response.json(report);
+      } catch (error) {
+        if (!(error instanceof MetaAdsError)) throw error;
+        throw new AppError(error.expired ? 409 : 502, 'meta_ads_insights', error.message);
+      }
+    }));
+
   router.get('/meta-ads', asyncHandler(async (request, response) => {
     assertAdsAdmin(request);
     const companyId = request.studio.id;

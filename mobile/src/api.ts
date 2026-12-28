@@ -317,6 +317,23 @@ export function getStudioMetaAds(token: string) {
   return apiRequest<StudioMetaAdsState>('/studio/meta-ads', {}, token);
 }
 
+export type StudioCampaignReportPeriod = 'last_7d' | 'last_30d' | 'last_90d';
+export type StudioCampaignReport = {
+  id: string;
+  name: string;
+  currency: string | null;
+  impressions: string | null;
+  reach: string | null;
+  clicks: string | null;
+  spend: string | null;
+};
+
+export function getStudioCampaignReport(token: string, accountId: string, period: StudioCampaignReportPeriod, after?: string) {
+  const query = new URLSearchParams({ period, ...(after ? { after } : {}) });
+  return apiRequest<{ campaigns: StudioCampaignReport[]; next: string | null }>(
+    `/studio/meta-ads/accounts/${accountId}/insights?${query}`, {}, token);
+}
+
 export function startStudioMetaAdsConnection(token: string) {
   return apiRequest<{ url: string }>('/studio/meta-ads/connect', { method: 'POST' }, token);
 }
@@ -457,6 +474,15 @@ export type StudioPaidPromotionApproval = {
   snapshot: Record<string, string | number | null>;
 };
 
+export type StudioPausedBoost = {
+  id: string;
+  state: 'creating' | 'created_paused' | 'needs_review';
+  ad_account_id: string;
+  story_id: string;
+  campaign_id: string | null;
+  ad_id: string | null;
+};
+
 export function getStudioPostDestinations(token: string) {
   return apiRequest<{ destinations: StudioPostDestination[] }>('/studio/post-destinations', {}, token);
 }
@@ -476,6 +502,24 @@ export function updateStudioPostDestination(token: string, destination: StudioPo
 export function getStudioPaidPromotionBrief(token: string, destinationId: string) {
   return apiRequest<{ brief: StudioPaidPromotionBrief | null; version: number; approval: StudioPaidPromotionApproval | null }>(
     `/studio/post-destinations/${destinationId}/paid-promotion`, {}, token);
+}
+
+export function getStudioPaidAudienceEstimate(token: string, destinationId: string, version: number) {
+  return apiRequest<{ estimate: { lower: number; upper: number } | null }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/audience`,
+    { method: 'POST', body: JSON.stringify({ version }) }, token);
+}
+
+export function getStudioPausedBoost(token: string, destinationId: string) {
+  return apiRequest<{ boost: StudioPausedBoost | null; testAccountId: string | null }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/paused-boost`, {}, token);
+}
+
+export function createStudioPausedBoost(token: string, destinationId: string, version: number, storyId: string) {
+  return apiRequest<{ boost: StudioPausedBoost }>(`/studio/post-destinations/${destinationId}/paid-promotion/paused-boost`, {
+    method: 'POST',
+    body: JSON.stringify({ version, storyId, confirmPaused: true, outsideSpecialAdCategories: true }),
+  }, token);
 }
 
 export function approveStudioPaidPromotionBrief(token: string, destinationId: string, version: number) {
