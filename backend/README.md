@@ -141,8 +141,10 @@ Meta Login for Business configuration, `STUDIO_META_ADS_REDIRECT_URL` with the e
 credentials and persistent `STUDIO_SOCIAL_TOKEN_KEY`. The Login for Business configuration must request
 `ads_management` and `ads_read`. Each organization admin authorizes that organization's Meta business and
 selects from the ad accounts available to their Meta user; tokens are stored encrypted and are never sent
-to the client. Meta Business Verification does not grant Marketing API permissions: the app's required
-permissions and Marketing API access tier must be approved before connecting production customer accounts.
+to the client. Account discovery requests the account ID, name, status, currency, and timezone, but not
+nested business details, which require the separate `business_management` permission. Meta Business
+Verification does not grant Marketing API permissions: the app's required permissions and Marketing API
+access tier must be approved before connecting production customer accounts.
 Studio can search Meta's read-only city/region targeting catalog for an approved paid destination,
 using an organization-selected active ad account, then persist the canonical location key into its
 planning brief. This is a location lookup, not a guarantee of delivery or audience size. It does not

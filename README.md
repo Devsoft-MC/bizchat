@@ -24,7 +24,7 @@ Read this section first. It is the latest record of the project, and where an ol
 | Part | Status |
 | --- | --- |
 | Web app | The 28 December web release adds campaign planning selectors, clearer manual posting, and draft removal from the editor. Fully published posts are excluded from Create and remain in Publication history. |
-| API | Contabo runs release `4a6c4e6` with Meta Graph API diagnostics, campaign reporting, and test-only paused Facebook boost setup. Meta app/Ads Login credentials are configured; boost creation remains disabled because its test account and budget cap are unset. |
+| API | Contabo runs release `eac5b99` with Meta Graph API diagnostics, campaign reporting, and test-only paused Facebook boost setup. Meta app/Ads Login credentials are configured; boost creation remains disabled because its test account and budget cap are unset. Ad-account discovery no longer requests business details requiring `business_management`. |
 | Database | Migrations 007–016 were already present. Migrations 017–021 were applied on 27 December; migration 022 was applied on 28 December. |
 | Android | Installed apps still have the old design and cannot show the new company password prompt |
 | Git | The Studio release branch is `studio-workspace-and-account-security`. `main` is still on the July release. |
