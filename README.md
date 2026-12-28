@@ -24,8 +24,8 @@ Read this section first. It is the latest record of the project, and where an ol
 | Part | Status |
 | --- | --- |
 | Web app | The 28 December web release adds campaign planning selectors, clearer manual posting, and draft removal from the editor. Fully published posts are excluded from Create and remain in Publication history. |
-| API | The Contabo VPS runs the relevant Studio route and publisher updates from `21eb17b`. Paid-promotion planning is live. Meta Ads is unconfigured. |
-| Database | Migrations 007–016 were already present. Migrations 017–021 were applied to production on 27 December. |
+| API | Contabo runs release `4a6c4e6` with Meta Graph API diagnostics, campaign reporting, and test-only paused Facebook boost setup. Meta app/Ads Login credentials are configured; boost creation remains disabled because its test account and budget cap are unset. |
+| Database | Migrations 007–016 were already present. Migrations 017–021 were applied on 27 December; migration 022 was applied on 28 December. |
 | Android | Installed apps still have the old design and cannot show the new company password prompt |
 | Git | The Studio release branch is `studio-workspace-and-account-security`. `main` is still on the July release. |
 
@@ -68,16 +68,16 @@ Read this section first. It is the latest record of the project, and where an ol
 | Translation and audio | `backend/src/lib/studio-translation.js`, `backend/src/lib/studio-audio.js` |
 | Browser checks | `mobile/scripts/visual-check.mjs` |
 
-### Paid-promotion planning deployed on 27 December
+### Paid-promotion planning and paused-boost setup deployed on 27–28 December
 
-The live API can save a paid-promotion brief. Meta Ads connection settings remain unconfigured in production by default. This release adds read-only audience estimates and campaign reporting, plus an explicitly confirmed test-only Facebook boost that creates campaign objects in the paused state. The boost route remains disabled unless a test ad account and budget cap are configured; no workflow activates ads or authorizes delivery or spend.
+The live API can save a paid-promotion brief. Meta app/Ads Login credentials are present on Contabo, but organization authorization and production permissions still need verification. This release adds read-only audience estimates and campaign reporting, plus an explicitly confirmed test-only Facebook boost that creates campaign objects in the paused state. The boost route remains disabled unless a test ad account and budget cap are configured; no workflow activates ads or authorizes delivery or spend.
 
 1. **Organic vs. paid destination choice** — promotion route is stored per approved destination. Paid-selected destinations cannot be organically scheduled, auto-published, or manually marked as posted; the background publisher claims organic destinations only. Existing organic publishing remains in place.
 2. **Planning-only promotion brief** — stores objective, country/area, optional radius, proposed total budget/currency, call to action, and schedule. The radius is descriptive planning data only, not an applied Meta radius target.
 3. **Organization-scoped Meta Ads connection and account selection** — admin-only OAuth/account discovery, encrypted organization token storage, and selected-account inventory are implemented. The token is not sent to the mobile client.
 4. **Canonical city/region lookup** — authorized publishers can make a read-only Meta targeting-catalog search and save a returned city/region key with the brief. A successful lookup is not a delivery or audience guarantee.
 5. **Internal budget approval** — an organization admin can approve the exact saved brief version and proposed maximum budget. The approval is auditable, becomes non-current when the brief changes, and can be revoked with a reason. It is not Meta authorization or spend consent.
-6. **Schema and verification** — migration 022 adds a company-scoped record for paused boost setup and Meta object IDs, including partial-failure reconciliation. It passed rehearsal against the pre-change schema. All 53 backend tests passed with the full PostgreSQL Studio workflow enabled, including mocked Meta account, reporting, audience, and paused-boost requests. Mobile typecheck and web export passed. Production Meta authorization and a signed-in production workflow test remain pending.
+6. **Schema and verification** — migrations 017–021 passed rehearsal against a disposable PostgreSQL database created from the pre-promotion schema, then were applied to production. Migration 022 adds a company-scoped record for paused boost setup and Meta object IDs, including partial-failure reconciliation; it passed rehearsal against the pre-change schema and was applied to production on 28 December. All 53 backend tests passed with the full PostgreSQL Studio workflow enabled, including mocked Meta account, reporting, audience, and paused-boost requests. Mobile typecheck and web export passed. Production Meta authorization and a signed-in production workflow test remain pending.
 
 Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes/studio-meta-ads.js`, `backend/src/routes/studio-paid-promotions.js`, `backend/src/routes/studio-post-destinations.js`, `backend/src/lib/studio-publisher.js`, `mobile/src/StudioPostDestinations.tsx`, `mobile/src/StudioSocialAccounts.tsx`, `mobile/src/api.ts`, `database/migrations/017_studio_destination_promotion_mode.sql` through `database/migrations/021_studio_paid_promotion_approvals.sql`, and `backend/test/studio-workflow.test.js`. The backend and database READMEs contain operational/API details.
 
@@ -122,6 +122,8 @@ The 27 December paid-promotion API release used `/var/backups/bizchat/pre-releas
 3. Confirm that nobody is on a call. Apply new migrations after `SET ROLE bizchat_app`.
 4. Swap the folders, move `uploads` across, restart `bizchat-backend`, and check `/api/health/ready`. The previous version stays in `/opt/bizchat/backend-previous-<time>`.
 5. Run `vercel deploy --prod` from `mobile/`, then check the live site.
+
+The 28 December release used `/var/backups/bizchat/pre-release-4a6c4e6-20261228-082909` and retained `/opt/bizchat/backend-previous-4a6c4e6-20261228-084907` for rollback. Migration 022 ran transactionally as `bizchat_app`; the read-only staged API and the deployed public API readiness checks passed. The Vercel production build is also live on `chatto.nexovantsolutions.com`. Meta Ads production authorization and test-account configuration remain intentionally pending.
 
 ## Project Goals
 - Support one-to-one and group messaging for internal business users
