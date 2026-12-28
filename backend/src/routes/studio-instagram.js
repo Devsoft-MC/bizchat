@@ -62,7 +62,7 @@ function addConnectionRoutes(router, db, requireAdmin, { platform, label, config
     if (!connection) {
       throw new AppError(409, `${platform}_wrong_account`, platform === 'instagram'
         ? `Meta did not share @${account.handle}. Connect again and select that Instagram account.`
-        : `Meta did not share the Facebook Page ${account.handle}. Enter its numeric Page ID in Studio and select that Page when connecting.`);
+        : `Facebook granted the required permissions but did not issue access to Page ${account.handle}. Sign in with the Facebook profile that manages this Page and select it if prompted.`);
     }
     await db.query(
       `INSERT INTO studio_social_connections (company_id, account_id, provider_user_id, username, token_encrypted, connected_by, expires_at,

@@ -420,12 +420,34 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const { body: facebookAuthorization } = await api(admin, 'post', `/social-accounts/${facebook.id}/facebook/connect`).expect(200);
   const facebookLogin = new URL(facebookAuthorization.url);
   assert.equal(facebookLogin.searchParams.get('config_id'), '457');
+  assert.equal(facebookLogin.searchParams.get('scope'), 'pages_show_list,pages_read_engagement,pages_manage_posts');
+  assert.equal(facebookLogin.searchParams.get('auth_type'), 'rerequest');
   await api(admin, 'post', '/facebook/complete').send({ code: 'code', state }).expect(400);
   let facebookPublishCalls = 0;
+  let pageVisible = false;
+  let pagePermissionsGranted = false;
+  let directPageResponse = { id: '301', name: 'Facebook pilot' };
+  let directPageRequests = 0;
   const facebookMeta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
     const url = new URL(resource);
     if (url.pathname.endsWith('/oauth/access_token')) return Response.json({ access_token: 'mock-facebook-user-token' });
-    if (url.pathname.endsWith('/me/accounts')) return Response.json({ data: [{ id: '301', access_token: 'mock-page-token', tasks: ['CREATE_CONTENT'] }] });
+    if (url.pathname.endsWith('/me/accounts')) return Response.json({
+      data: pageVisible ? [{ id: '301', access_token: 'mock-page-token', tasks: ['CREATE_CONTENT'] }] : [],
+    });
+    if (url.pathname.endsWith('/me/permissions')) {
+      assert.equal(options.headers.Authorization, 'Bearer mock-facebook-user-token');
+      return Response.json({ data: [
+        { permission: 'pages_show_list', status: 'granted' },
+        { permission: 'pages_read_engagement', status: 'granted' },
+        { permission: 'pages_manage_posts', status: pagePermissionsGranted ? 'granted' : 'declined' },
+      ] });
+    }
+    if (url.pathname.endsWith('/301')) {
+      assert.equal(options.headers.Authorization, 'Bearer mock-facebook-user-token');
+      assert.equal(url.searchParams.get('fields'), 'id,name,access_token');
+      directPageRequests++;
+      return Response.json(directPageResponse);
+    }
     if (url.pathname.endsWith('/301/photos')) {
       assert.equal(options.headers.Authorization, 'Bearer mock-page-token');
       assert.equal(options.body.get('caption'), 'Facebook photo');
@@ -434,7 +456,21 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
     }
     throw new Error(`Unexpected Facebook path ${url.pathname}`);
   });
-  await api(admin, 'post', '/facebook/complete').send({ code: 'code', state: facebookLogin.searchParams.get('state') }).expect(200);
+  const completeFacebook = (code) => api(admin, 'post', '/facebook/complete').send({ code, state: facebookLogin.searchParams.get('state') });
+  const missingPagePermission = await completeFacebook('permission-declined').expect(502);
+  assert.match(missingPagePermission.body.error.message, /did not grant pages_manage_posts/);
+  assert.equal(directPageRequests, 0);
+  pagePermissionsGranted = true;
+  const pageNotShared = await completeFacebook('page-not-shared').expect(409);
+  assert.equal(pageNotShared.body.error.code, 'facebook_wrong_account');
+  directPageResponse = { id: '999', name: 'Wrong Page', access_token: 'wrong-page-token' };
+  await completeFacebook('wrong-direct-page').expect(409);
+  directPageResponse = { id: '301', name: 'Facebook pilot', access_token: 'mock-page-token' };
+  await completeFacebook('page-shared-directly').expect(200);
+  assert.equal(directPageRequests, 3);
+  pageVisible = true;
+  await completeFacebook('page-shared').expect(200);
+  assert.equal(directPageRequests, 3);
   const photo = await sharp({ create: { width: 600, height: 600, channels: 3, background: 'blue' } }).png().toBuffer();
   const { body: { post: facebookPost } } = await api(admin, 'post', '/posts')
     .field('caption', 'Facebook photo').attach('media', photo, { filename: 'photo.png', contentType: 'image/png' }).expect(201);
@@ -468,6 +504,11 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   let grantAds = false;
   let refreshed = false;
   let rejectAdSet = false;
+  let instagramPilot = false;
+  let videoReady = false;
+  let uploads = 0;
+  let minimumBudget = 4000;
+  let adPreview = 'https://fb.me/ad-preview-test';
   const adsMeta = t.mock.method(globalThis, 'fetch', async (resource, options) => {
     const url = new URL(resource);
     assert.equal(url.origin, 'https://graph.facebook.com');
@@ -525,6 +566,29 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
       case '/v27.0/act_501':
         assert.equal(options.method ?? 'GET', 'GET');
         return Response.json({ account_status: 1, currency: 'INR' });
+      case '/v27.0/act_501/minimum_budgets':
+        assert.equal(options.method ?? 'GET', 'GET');
+        return Response.json({ data: [{ currency: 'INR', min_daily_budget_imp: minimumBudget }] });
+      case '/v27.0/301':
+        assert.equal(options.headers.Authorization, 'Bearer mock-page-token');
+        assert.equal(url.searchParams.get('fields'), 'id,instagram_business_account{id,username}');
+        return Response.json({ id: '301', instagram_business_account: { id: '202', username: 'studio.second' } });
+      case '/v27.0/act_501/advideos':
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
+        assert.equal(options.body.get('source').type, 'video/mp4');
+        assert.deepEqual(Buffer.from(await options.body.get('source').arrayBuffer()), reel);
+        uploads++;
+        return Response.json({ id: '721' });
+      case '/v27.0/721':
+        return Response.json({ status: { video_status: videoReady ? 'ready' : 'processing' } });
+      case '/v27.0/721/thumbnails':
+        return Response.json({ data: [{ uri: 'https://example.com/thumbnail.jpg', is_preferred: true }] });
+      case '/v27.0/714':
+        assert.equal(options.method ?? 'GET', 'GET');
+        assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
+        return Response.json({ id: '714', account_id: '501', configured_status: 'PAUSED',
+          effective_status: 'PENDING_REVIEW', preview_shareable_link: adPreview });
       case '/v27.0/301_303':
         assert.equal(options.method ?? 'GET', 'GET');
         return Response.json({ id: '301_303', is_published: true });
@@ -537,16 +601,24 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
         return Response.json({ id: '711' });
       case '/v27.0/act_501/adsets':
         assert.equal(options.body.get('status'), 'PAUSED');
-        assert.equal(options.body.get('lifetime_budget'), '250000');
+        assert.equal(options.body.get('lifetime_budget'), instagramPilot ? '4000' : '250000');
         assert.equal(options.body.get('start_time'), campaignStart);
-        assert.equal(options.body.get('end_time'), campaignEnd);
+        assert.equal(options.body.get('end_time'), instagramPilot ? new Date(Date.parse(campaignStart) + 86_400_000).toISOString() : campaignEnd);
         assert.deepEqual(JSON.parse(options.body.get('targeting')), {
           geo_locations: { cities: [{ key: '12345', radius: 15, distance_unit: 'kilometer' }] },
-          publisher_platforms: ['facebook'],
+          publisher_platforms: [instagramPilot ? 'instagram' : 'facebook'],
+          ...(instagramPilot ? { instagram_positions: ['reels'] } : {}),
         });
         return rejectAdSet ? Response.json({ error: { code: 100 } }, { status: 400 }) : Response.json({ id: '712' });
       case '/v27.0/act_501/adcreatives':
-        assert.equal(options.body.get('object_story_id'), '301_303');
+        if (instagramPilot) {
+          assert.deepEqual(JSON.parse(options.body.get('object_story_spec')), {
+            page_id: '301', instagram_user_id: '202',
+            video_data: { video_id: '721', image_url: 'https://example.com/thumbnail.jpg', message: 'Paused Instagram video' },
+          });
+        } else {
+          assert.equal(options.body.get('object_story_id'), '301_303');
+        }
         return Response.json({ id: '713' });
       case '/v27.0/act_501/ads':
         assert.equal(options.body.get('status'), 'PAUSED');
@@ -567,7 +639,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
     'SELECT company_id, token_encrypted, permissions FROM studio_meta_ads_connections WHERE company_id = $1', [company.id]);
   assert.notEqual(adsConnection.token_encrypted, 'mock-long-token');
   assert.deepEqual(adsConnection.permissions.sort(), ['ads_management', 'ads_read']);
-  const { decryptToken } = await import('../src/lib/instagram.js');
+  const { decryptToken, encryptToken } = await import('../src/lib/instagram.js');
   assert.equal(decryptToken(adsConnection.token_encrypted, company.id), 'mock-long-token');
   assert.throws(() => decryptToken(adsConnection.token_encrypted, otherCompany.id));
   const adsState = (await api(admin, 'get', '/meta-ads').expect(200)).body;
@@ -689,6 +761,53 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal(partial.ad_id, null);
   await api(admin, 'post', failedBoostPath).send(boostInput).expect(200, { boost: partial });
   assert.equal(adsMeta.mock.callCount(), 27);
+  instagramPilot = true;
+  rejectAdSet = false;
+  await db.query(`INSERT INTO studio_social_connections (company_id, account_id, provider_user_id, username, token_encrypted)
+    VALUES ($1, $2, '202', 'studio.second', $3)`, [company.id, second.id, encryptToken('mock-instagram-token', second.id)]);
+  const { body: { post: instagramAdPost } } = await upload(reel).expect(201);
+  const { body: { id: instagramAdDestination } } = await api(admin, 'post', '/post-destinations')
+    .send({ postId: instagramAdPost.id, accountId: second.id, caption: 'Paused Instagram video' }).expect(201);
+  const instagramPath = `/post-destinations/${instagramAdDestination}`;
+  const videoAdPath = `${instagramPath}/paid-promotion/instagram-video-ad`;
+  await api(admin, 'patch', instagramPath).send({ action: 'submit', version: 1 }).expect(200);
+  await api(admin, 'patch', instagramPath).send({ action: 'approve', version: 2 }).expect(200);
+  await api(admin, 'patch', instagramPath).send({ action: 'set_promotion_mode', promotionMode: 'paid', version: 3 }).expect(200);
+  await api(admin, 'post', `${videoAdPath}/minimum-budget`).send({ adAccountId: '501' }).expect(200, { budgetMinor: 4000, currency: 'INR' });
+  await api(outsider, 'post', `${videoAdPath}/minimum-budget`).send({ adAccountId: '501' }).expect(404);
+  await api(admin, 'put', `${instagramPath}/paid-promotion`).send({ ...locationBrief, version: 4, budgetMinor: 4000,
+    endsAt: new Date(Date.parse(campaignStart) + 86_400_000).toISOString() }).expect(200);
+  await api(admin, 'post', `${instagramPath}/paid-promotion/approve`).send({ version: 5, confirm: true }).expect(201);
+  const videoInput = { version: 5, confirmPaused: true, outsideSpecialAdCategories: true };
+  await api(editor, 'post', videoAdPath).send({ ...videoInput, pageAccountId: facebook.id }).expect(403);
+  minimumBudget = 4500;
+  await api(admin, 'post', videoAdPath).send({ ...videoInput, pageAccountId: facebook.id }).expect(409);
+  assert.equal(uploads, 0);
+  minimumBudget = 4000;
+  const { body: { boost: uploaded } } = await api(admin, 'post', videoAdPath)
+    .send({ ...videoInput, pageAccountId: facebook.id }).expect(202);
+  assert.equal(uploaded.state, 'processing_video');
+  assert.equal(uploaded.video_id, '721');
+  assert.equal(uploaded.campaign_id, null);
+  await api(admin, 'post', videoAdPath).send(videoInput).expect(202);
+  assert.equal(uploads, 1);
+  videoReady = true;
+  const { body: { boost: instagramAd } } = await api(admin, 'post', videoAdPath).send(videoInput).expect(201);
+  assert.equal(instagramAd.state, 'created_paused');
+  assert.equal(instagramAd.platform, 'instagram');
+  assert.equal(instagramAd.ad_id, '714');
+  await api(admin, 'post', videoAdPath).send(videoInput).expect(200, { boost: instagramAd });
+  assert.equal(uploads, 1);
+  const adReviewPath = `${instagramPath}/paid-promotion/ad-review`;
+  await api(outsider, 'get', adReviewPath).expect(404);
+  await api(admin, 'get', adReviewPath).expect(200, {
+    review: { configuredStatus: 'PAUSED', effectiveStatus: 'PENDING_REVIEW', previewUrl: adPreview },
+  });
+  adPreview = 'https://www.facebook.com.example.com/ad-preview-test';
+  await api(admin, 'get', adReviewPath).expect(200, {
+    review: { configuredStatus: 'PAUSED', effectiveStatus: 'PENDING_REVIEW', previewUrl: null },
+  });
+  const callsBeforeRefresh = adsMeta.mock.callCount();
   refreshed = true;
   await api(admin, 'post', '/meta-ads/refresh').expect(200, { accountsFound: 1 });
   const refreshedState = (await api(admin, 'get', '/meta-ads').expect(200)).body;
@@ -699,6 +818,6 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal((await db.query('SELECT company_id FROM studio_meta_ads_connections WHERE company_id = $1', [company.id])).rowCount, 0);
   assert.equal((await api(admin, 'get', '/meta-ads').expect(200)).body.accounts.length, 0);
   await api(admin, 'get', reportPath).expect(404);
-  assert.equal(adsMeta.mock.callCount(), 28);
+  assert.equal(adsMeta.mock.callCount(), callsBeforeRefresh + 1);
   adsMeta.mock.restore();
 });

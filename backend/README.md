@@ -108,7 +108,7 @@ taken from the signed JWT and is never accepted from client request data.
 
 ## Studio workflow verification
 
-Apply migrations 007 through 022 before deploying the Studio backend to an existing database.
+Apply migrations 007 through 023 before deploying the Studio backend to an existing database.
 Publishers can schedule manual posting and record the live HTTPS link in Studio.
 For a connected Instagram account, they can also publish an approved destination immediately or schedule it for automatic publishing.
 
@@ -170,6 +170,15 @@ Use the connected Facebook Page's published `PageID_PostID`, an approved Awarene
 test account with a verified city or region and a future schedule, and a post outside Meta's Special
 Ad Categories. Studio creates the campaign, ad set, and ad as paused. The creative uses the existing
 Page post. The ad set uses the approved lifetime budget, schedule, and geography for Facebook.
+
+For a paused Instagram Reels video ad, use a connected Instagram account and its connected Facebook
+Page. Upload the MP4 into Studio and approve the Instagram destination. In its paid Awareness brief,
+select an active account and a verified city or region, choose a start, then use Meta's minimum for
+24 hours. Save and approve the brief. The admin can upload the video to the configured Meta test
+account, then finish ad creation when Meta returns the processed video thumbnail. Studio uses the
+approved caption and video without a call-to-action button. The campaign, ad set, and ad are paused.
+After creation, use the delivery and preview check to see Meta's current status and open its preview
+link when available.
 
 If Meta setup stalls or fails, use the Studio setup reference to find the objects in Ads Manager
 and reconcile the saved IDs before creating a replacement. Studio keeps one setup record per

@@ -3,8 +3,9 @@ import { env } from '../config/env.js';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { decryptToken } from '../lib/instagram.js';
-import { createPausedFacebookBoost, estimateMetaAdsAudience, MetaAdsError, searchMetaAdsLocations, verifyMetaFacebookBoost } from '../lib/meta-ads.js';
+import { createPausedFacebookBoost, estimateMetaAdsAudience, MetaAdsError, readMetaAdReview, searchMetaAdsLocations, verifyMetaFacebookBoost } from '../lib/meta-ads.js';
 import { validate } from '../middleware/validate.js';
+import { addStudioInstagramPaidRoutes } from './studio-instagram-paid.js';
 
 const params = z.object({ destinationId: z.string().uuid() });
 const startsAt = z.iso.datetime({ offset: true }).refine((value) => Date.parse(value) > Date.now(), 'Choose a future campaign start');
@@ -65,12 +66,12 @@ function requireStudio(request) {
 function requireBoostAdmin(request) {
   requireStudio(request);
   if (request.studio.role !== 'company_admin') {
-    throw new AppError(403, 'forbidden', 'Only an organization admin can create or inspect a paused Facebook boost.');
+    throw new AppError(403, 'forbidden', 'Only an organization admin can create or inspect a paused Meta ad.');
   }
 }
 
 const pausedBoostPath = '/post-destinations/:destinationId/paid-promotion/paused-boost';
-const boostFields = 'id, ad_account_id, story_id, state, campaign_id, ad_set_id, creative_id, ad_id, updated_at';
+const boostFields = 'id, approval_id, ad_account_id, story_id, platform, page_id, instagram_user_id, video_id, state, campaign_id, ad_set_id, creative_id, ad_id, updated_at';
 
 const eligibleBoost = `
   SELECT a.id AS approval_id, a.approved_snapshot, b.ad_account_id, b.currency, c.token_encrypted
@@ -101,6 +102,31 @@ export function addStudioPaidPromotionRoutes(router, db) {
     );
     return boost ?? null;
   }
+
+  addStudioInstagramPaidRoutes(router, db, { requireBoostAdmin, readBoost });
+
+  router.get('/post-destinations/:destinationId/paid-promotion/ad-review', validate(params, 'params'), asyncHandler(async (request, response) => {
+    requireBoostAdmin(request);
+    const companyId = request.studio.id;
+    const { rows: [ad] } = await db.query(
+      `SELECT r.ad_id, r.ad_account_id, c.token_encrypted FROM studio_paid_promotion_runs r
+       JOIN studio_meta_ads_connections c ON c.company_id = r.company_id AND c.status = 'connected'
+         AND (c.expires_at IS NULL OR c.expires_at > now())
+       JOIN studio_meta_ad_accounts a ON a.company_id = r.company_id AND a.ad_account_id = r.ad_account_id
+         AND a.selected AND a.last_seen_at IS NOT NULL
+       WHERE r.company_id = $1 AND r.destination_id = $2 AND r.state = 'created_paused'`,
+      [companyId, request.params.destinationId]
+    );
+    if (!ad) throw notFound('No Meta ad is available for this destination and connected ad account.');
+    try {
+      const review = await readMetaAdReview(decryptToken(ad.token_encrypted, companyId), ad.ad_account_id, ad.ad_id);
+      response.setHeader('Cache-Control', 'no-store');
+      response.json({ review });
+    } catch (error) {
+      if (!(error instanceof MetaAdsError)) throw error;
+      throw new AppError(error.expired ? 409 : 502, 'meta_ads_ad_review', error.message);
+    }
+  }));
 
   router.get(pausedBoostPath, validate(params, 'params'), asyncHandler(async (request, response) => {
     requireBoostAdmin(request);

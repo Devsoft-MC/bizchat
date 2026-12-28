@@ -1,13 +1,13 @@
 import { createElement, useEffect, useState } from 'react';
-import { Alert, FlatList, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
 import {
   approveStudioPaidPromotionBrief, downloadStudioDestinationMedia, getStudioPaidAudienceEstimate, getStudioPaidPromotionAccounts, getStudioPaidPromotionBrief, getStudioPostDestinations,
-  createStudioPausedBoost, getStudioPausedBoost, revokeStudioPaidPromotionApproval,
+  createStudioPausedBoost, getStudioInstagramMinimumBudget, getStudioMetaAdReview, getStudioPausedBoost, prepareStudioInstagramAd, revokeStudioPaidPromotionApproval,
   getStudioSocialAccounts, loadStudioDestinationMedia, saveStudioPaidPromotionBrief, searchStudioPaidPromotionLocations,
   studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
   type StudioAccountRole, type StudioDestinationAction, type StudioMetaAdsAccount, type StudioMetaAdsLocation, type StudioPaidPromotionApproval,
-  type StudioPausedBoost, type StudioPostDestination, type StudioSocialAccount,
+  type StudioMetaAdReview, type StudioPausedBoost, type StudioPostDestination, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 import StudioCalendar from './StudioCalendar';
@@ -241,6 +241,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   }
   function card(item: StudioPostDestination) {
     return <DestinationCard key={`${item.id}:${item.version}`} item={item} token={token} admin={admin} dateFormat={dateFormat}
+      facebookPages={accounts.filter(({ platform, connection_status }) => platform === 'facebook' && connection_status === 'connected')}
       can={(role) => can(item, role)} onUpdated={reload} />;
   }
   const calendarItem = accountItems.find(({ id, status, scheduled_at }) =>
@@ -397,9 +398,9 @@ function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
   </View>;
 }
 
-function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
+function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, facebookPages }: {
   item: StudioPostDestination; token: string; admin: boolean; can: (role: StudioAccountRole) => boolean; onUpdated: () => void;
-  dateFormat: Intl.DateTimeFormat;
+  dateFormat: Intl.DateTimeFormat; facebookPages: StudioSocialAccount[];
 }) {
   const { theme } = useTheme();
   const [input, setInput] = useState('');
@@ -412,8 +413,10 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
   const [paidApproval, setPaidApproval] = useState<StudioPaidPromotionApproval | null>(null);
   const [audienceEstimate, setAudienceEstimate] = useState<{ lower: number; upper: number } | null>();
   const [pausedBoost, setPausedBoost] = useState<StudioPausedBoost | null>(null);
+  const [adReview, setAdReview] = useState<StudioMetaAdReview | null>(null);
   const [testAccountId, setTestAccountId] = useState<string | null>(null);
   const [storyId, setStoryId] = useState('');
+  const [pageAccountId, setPageAccountId] = useState('');
   const [ordinaryAd, setOrdinaryAd] = useState(false);
   const [approvalReason, setApprovalReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -429,7 +432,8 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
   const instagramReel = item.platform === 'instagram' && item.media_type === 'video/mp4';
   const preparingReel = item.reel_preparation === 'queued' || item.reel_preparation === 'preparing';
   const format = item.media_type === 'video/mp4' ? (instagramReel ? 'Reel' : 'Video') : 'Photo';
-  const canPrepareBoost = admin && item.platform === 'facebook' && paidBrief === savedPaidBrief
+  const pilotPlatform = item.platform === 'facebook' || instagramReel;
+  const canPrepareBoost = admin && pilotPlatform && paidBrief === savedPaidBrief
     && paidBrief.objective === 'awareness' && testAccountId === paidBrief.adAccountId
     && paidApproval?.approved_version === item.version;
   const retryTime = item.publish_error && item.publish_state === 'processing' && item.publish_next_at
@@ -459,8 +463,10 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
     await run(async () => {
       setAudienceEstimate(undefined);
       setPausedBoost(null);
+      setAdReview(null);
       setTestAccountId(null);
       setStoryId('');
+      setPageAccountId(facebookPages.length === 1 ? facebookPages[0].id : '');
       setOrdinaryAd(false);
       const result = await getStudioPaidPromotionBrief(token, item.id);
       const brief = result.brief;
@@ -488,7 +494,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
       setPaidBrief(formValues);
       setSavedPaidBrief(brief ? formValues : null);
       setForm('paid');
-      if (admin && item.platform === 'facebook') await refreshPausedBoost();
+      if (admin && pilotPlatform) await refreshPausedBoost();
     }, false);
   }
   function preparePausedBoost() {
@@ -508,6 +514,39 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
     } else {
       Alert.alert('Create paused Facebook boost', prompt, [
         { text: 'Cancel', style: 'cancel' }, { text: 'Create paused boost', onPress: confirm },
+      ]);
+    }
+  }
+  function useMetaMinimum() {
+    return void run(async () => {
+      const start = readCampaignTime(paidBrief.startsAt);
+      const { budgetMinor, currency } = await getStudioInstagramMinimumBudget(token, item.id, paidBrief.adAccountId);
+      if (!currencyChoices.some(({ value }) => value === currency)) throw new Error('The ad account currency is unavailable in Studio.');
+      setPaidBrief({ ...paidBrief, currency: currency as PaidPromotionForm['currency'],
+        budget: (budgetMinor / 100).toFixed(2), endsAt: localInput(new Date(Date.parse(start) + 86_400_000)) });
+    }, false);
+  }
+  function prepareInstagramAd(continueSetup = false) {
+    if (!canPrepareBoost || (!continueSetup && (!pageAccountId || !ordinaryAd))) return;
+    const confirm = () => void run(async () => {
+      try {
+        const { boost } = await prepareStudioInstagramAd(token, item.id, item.version, continueSetup ? undefined : pageAccountId);
+        setPausedBoost(boost);
+      } catch (cause) {
+        await refreshPausedBoost().catch(() => {});
+        throw cause;
+      }
+    }, false);
+    if (continueSetup) {
+      confirm();
+      return;
+    }
+    const prompt = `Upload the approved video to Meta and prepare a paused Instagram Reels ad with the approved ${paidBrief.currency} ${paidBrief.budget} budget?`;
+    if (Platform.OS === 'web') {
+      if (window.confirm(prompt)) confirm();
+    } else {
+      Alert.alert('Prepare paused Instagram ad', prompt, [
+        { text: 'Cancel', style: 'cancel' }, { text: 'Upload test video', onPress: confirm },
       ]);
     }
   }
@@ -700,6 +739,8 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
                 onChange={(startsAt) => setPaidBrief({ ...paidBrief, startsAt, endsAt: paidBrief.endsAt > startsAt ? paidBrief.endsAt : '' })} />
               <CampaignTime label="Campaign end" value={paidBrief.endsAt} minimum={paidBrief.startsAt || localInput(new Date(Date.now() + 60_000))} disabled={busy}
                 onChange={(endsAt) => setPaidBrief({ ...paidBrief, endsAt })} />
+              {admin && instagramReel && paidBrief.objective === 'awareness' && paidBrief.adAccountId
+                ? action('Use Meta minimum for 24 hours', useMetaMinimum, busy || !paidBrief.startsAt) : null}
               {paidBrief === savedPaidBrief && selectedLocation && (item.platform === 'facebook' || item.platform === 'instagram')
                 && paidAccounts.some(({ ad_account_id }) => ad_account_id === paidBrief.adAccountId) ? <View style={styles.field}>
                   {action('Estimate Meta audience', () => void run(async () => {
@@ -732,28 +773,52 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat }: {
                   <Text style={{ color: theme.accent }}>Approve exact saved plan and proposed maximum budget</Text>
                 </Pressable> : <Text style={{ color: theme.muted }}>An organization admin can approve a saved brief with a verified Meta location, an active ad account and a future start.</Text>}
               </View>
-              {admin && item.platform === 'facebook' && (pausedBoost || canPrepareBoost) ? <View style={[styles.approval, { borderColor: theme.border }]}>
-                <Text style={[styles.title, { color: theme.headerText }]}>Paused Facebook boost</Text>
+              {admin && pilotPlatform && (pausedBoost || canPrepareBoost) ? <View style={[styles.approval, { borderColor: theme.border }]}>
+                <Text style={[styles.title, { color: theme.headerText }]}>{instagramReel ? 'Paused Instagram Reels ad' : 'Paused Facebook boost'}</Text>
                 {pausedBoost ? <>
                   <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
                     {pausedBoost.state === 'created_paused' ? 'Created in Meta as paused.'
-                      : pausedBoost.state === 'needs_review' ? 'Setup did not finish. Check the Meta ad account before creating another boost.'
+                      : pausedBoost.state === 'processing_video' ? 'Video uploaded. Check when Meta finishes processing it to create the paused ad.'
+                      : pausedBoost.state === 'needs_review' ? 'Setup did not finish. Check the Meta ad account before creating another ad.'
                         : 'Setup is in progress or awaiting reconciliation.'}
                   </Text>
                   <Text selectable style={{ color: theme.muted }}>Setup reference {pausedBoost.id} · Meta account {pausedBoost.ad_account_id}</Text>
                   {pausedBoost.campaign_id ? <Text selectable style={{ color: theme.muted }}>Campaign ID {pausedBoost.campaign_id}</Text> : null}
-                  {pausedBoost.state !== 'created_paused'
-                    ? action('Refresh boost status', () => void run(refreshPausedBoost, false)) : null}
+                  {pausedBoost.state === 'processing_video' ? action('Check video and create paused ad', () => prepareInstagramAd(true), busy || !canPrepareBoost)
+                    : pausedBoost.state !== 'created_paused' ? action('Refresh setup status', () => void run(refreshPausedBoost, false)) : null}
+                  {pausedBoost.state === 'created_paused' ? <>
+                    {action('Check Meta delivery and preview', () => void run(async () => {
+                      setAdReview(null);
+                      const { review } = await getStudioMetaAdReview(token, item.id);
+                      setAdReview(review);
+                    }, false))}
+                    {adReview ? <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
+                      Meta delivery: {adReview.effectiveStatus?.replaceAll('_', ' ').toLowerCase() ?? 'unknown'}
+                      {adReview.configuredStatus ? ` · Ad setting: ${adReview.configuredStatus.toLowerCase()}` : ''}
+                    </Text> : null}
+                    {adReview?.previewUrl ? action('Open Meta ad preview', () => {
+                      const url = adReview.previewUrl;
+                      if (url) void Linking.openURL(url).catch(() => setMessage('Unable to open the Meta ad preview.'));
+                    }) : adReview ? <Text style={{ color: theme.muted }}>Meta has not provided a preview link yet.</Text> : null}
+                  </> : null}
                 </> : <>
+                  {instagramReel ? <>
+                    <Text style={{ color: theme.muted }}>Uses the approved MP4 and caption for a 24-hour Instagram Reels Awareness test without a call-to-action button.</Text>
+                    {facebookPages.length ? <CampaignChoice label="Linked Facebook Page" value={pageAccountId} disabled={busy}
+                      choices={facebookPages.map(({ id, display_name }) => ({ value: id, label: display_name }))}
+                      onChange={setPageAccountId} /> : <Text style={{ color: theme.muted }}>Connect the linked Facebook Page in Social accounts first.</Text>}
+                  </> : <>
                   <Text style={{ color: theme.muted }}>Use a published post from the connected Facebook Page. The ad uses the post’s existing creative and call to action.</Text>
                   <TextInput accessibilityLabel="Facebook Page post ID" value={storyId} onChangeText={setStoryId}
                     editable={!busy} maxLength={81} placeholder="PageID_PostID" placeholderTextColor={theme.muted}
                     style={[styles.input, { backgroundColor: theme.page, color: theme.text, borderColor: theme.border }]} />
+                  </>}
                   <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: ordinaryAd, disabled: busy }}
                     disabled={busy} onPress={() => setOrdinaryAd(!ordinaryAd)} style={[styles.button, { borderColor: theme.border }]}>
                     <Text style={{ color: theme.text }}>{ordinaryAd ? '✓ ' : ''}This ad is outside Meta’s Special Ad Categories.</Text>
                   </Pressable>
-                  {action('Create paused boost in Meta', preparePausedBoost, busy || !ordinaryAd || !/^\d{1,40}_\d{1,40}$/.test(storyId.trim()))}
+                  {instagramReel ? action('Upload video for paused ad', () => prepareInstagramAd(), busy || !ordinaryAd || !pageAccountId)
+                    : action('Create paused boost in Meta', preparePausedBoost, busy || !ordinaryAd || !/^\d{1,40}_\d{1,40}$/.test(storyId.trim()))}
                 </>}
               </View> : null}
           </> : <>

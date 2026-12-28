@@ -4,15 +4,20 @@ import { mediaUrl, metaAuthorizeUrl } from './instagram.js';
 const graph = 'https://graph.facebook.com/v27.0';
 const pageId = /^\d{1,40}$/;
 const postId = /^\d{1,40}(?:_\d{1,40})?$/;
+const pagePermissions = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
 const publishUnconfirmed = 'Facebook may have received this photo. Check the Page before posting it again.';
 
 export const facebookConfigured = () => Boolean(
   env.STUDIO_META_APP_ID && env.STUDIO_META_APP_SECRET && env.STUDIO_FACEBOOK_CONFIG_ID && env.STUDIO_SOCIAL_TOKEN_KEY
 );
 
-export const authorizeFacebookUrl = (target) => metaAuthorizeUrl(
-  target, env.STUDIO_FACEBOOK_CONFIG_ID, env.STUDIO_FACEBOOK_REDIRECT_URL, 'facebook-state'
-);
+export function authorizeFacebookUrl(target) {
+  const url = new URL(metaAuthorizeUrl(
+    target, env.STUDIO_FACEBOOK_CONFIG_ID, env.STUDIO_FACEBOOK_REDIRECT_URL, 'facebook-state', pagePermissions
+  ));
+  url.searchParams.set('auth_type', 'rerequest');
+  return url.toString();
+}
 
 export class FacebookError extends Error {
   constructor(message, { definite = false, expired = false } = {}) {
@@ -70,6 +75,22 @@ export async function connectFacebookPage(code, handle) {
     if (seen.has(after)) break;
     seen.add(after);
   } while (after);
+  const permissions = await request('me/permissions', { token: longLived.access_token });
+  const granted = new Set((permissions.data ?? [])
+    .filter(({ status }) => status === 'granted').map(({ permission }) => permission));
+  const missing = pagePermissions.filter((permission) => !granted.has(permission));
+  if (missing.length) {
+    throw new FacebookError(`Facebook did not grant ${missing.join(', ')}. Check the Facebook Page login configuration and approve these permissions.`);
+  }
+  if (pageId.test(handle)) {
+    // Meta supports obtaining a Page token by exact numeric ID with the same authorized user token.
+    const page = await request(handle, {
+      token: longLived.access_token, params: { fields: 'id,name,access_token' },
+    });
+    if (page.id === handle && typeof page.access_token === 'string' && page.access_token) {
+      return { userId: page.id, username: page.name || page.id, token: page.access_token };
+    }
+  }
   return null;
 }
 

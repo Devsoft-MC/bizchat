@@ -29,8 +29,8 @@ async function request(path, { params = {}, token, body } = {}) {
     url.search = new URLSearchParams(params).toString();
     response = await fetch(url, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
-      ...(body ? { method: 'POST', body: new URLSearchParams(body) } : {}),
-      redirect: 'error', signal: AbortSignal.timeout(body ? 12_000 : 30_000),
+      ...(body ? { method: 'POST', body: body instanceof FormData ? body : new URLSearchParams(body) } : {}),
+      redirect: 'error', signal: AbortSignal.timeout(body instanceof FormData ? 45_000 : body ? 12_000 : 30_000),
     });
     data = await response.json();
   } catch {
@@ -213,9 +213,13 @@ export async function verifyMetaFacebookBoost(token, { accountId, currency, stor
   }
 }
 
-export async function createPausedFacebookBoost(token, run, record) {
+export function createPausedFacebookBoost(token, run, record) {
+  return createPausedCampaign(token, run, run.story_id.split('_')[0], 'facebook',
+    { object_story_id: run.story_id }, record);
+}
+
+async function createPausedCampaign(token, run, pageId, platform, creative, record) {
   const plan = run.approved_snapshot;
-  const pageId = run.story_id.split('_')[0];
   const name = `Nexochat ${run.id}`;
   async function create(edge, body, field) {
     const { id } = await request(`act_${checkedAdAccountId(run.ad_account_id)}/${edge}`, { token, body });
@@ -232,12 +236,91 @@ export async function createPausedFacebookBoost(token, run, record) {
     bid_strategy: 'LOWEST_COST_WITHOUT_CAP', lifetime_budget: plan.budgetMinor,
     start_time: new Date(plan.startsAt).toISOString(), end_time: new Date(plan.endsAt).toISOString(),
     promoted_object: JSON.stringify({ page_id: pageId }),
-    targeting: JSON.stringify({ geo_locations: targetGeography(plan), publisher_platforms: ['facebook'] }),
+    targeting: JSON.stringify({
+      geo_locations: targetGeography(plan), publisher_platforms: [platform],
+      ...(platform === 'instagram' ? { instagram_positions: ['reels'] } : {}),
+    }),
   }, 'ad_set_id');
-  const creativeId = await create('adcreatives', { name, object_story_id: run.story_id }, 'creative_id');
+  const creativeId = await create('adcreatives', { name, ...creative }, 'creative_id');
   await create('ads', {
     name, adset_id: adSetId, creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED',
   }, 'ad_id');
+}
+
+export async function getMetaInstagramTestBudget(token, accountId, currency) {
+  const accountPath = `act_${checkedAdAccountId(accountId)}`;
+  const [account, minimums] = await Promise.all([
+    request(accountPath, { token, params: { fields: 'account_status,currency' } }),
+    request(`${accountPath}/minimum_budgets`, { token, params: { fields: 'currency,min_daily_budget_imp' } }),
+  ]);
+  if (account.account_status !== 1 || account.currency !== currency) {
+    throw new MetaAdsError('The Meta ad account must be active and use the selected currency.');
+  }
+  const amount = minimums.data?.find(({ currency: code }) => code === currency)?.min_daily_budget_imp;
+  if (!Number.isSafeInteger(amount) || amount < 100 || amount > 5_000_000_000) {
+    throw new MetaAdsError('Meta did not return a usable minimum for this account and currency.');
+  }
+  return amount;
+}
+
+export async function verifyMetaInstagramIdentity(pageToken, pageId, instagramHandle) {
+  const page = await request(checkedId(pageId), {
+    token: pageToken,
+    params: { fields: 'id,instagram_business_account{id,username}' },
+  });
+  const linked = page.instagram_business_account;
+  if (page.id !== pageId || linked?.username?.toLowerCase() !== instagramHandle.replace(/^@/, '').toLowerCase()) {
+    throw new MetaAdsError('This Facebook Page must be linked to the Instagram account selected for the paid destination.');
+  }
+  return checkedId(linked.id);
+}
+
+export async function uploadMetaInstagramAdVideo(token, run, media) {
+  const body = new FormData();
+  body.set('title', `Nexochat ${run.id}`);
+  body.set('source', new Blob([media], { type: 'video/mp4' }), 'studio-ad.mp4');
+  const { id } = await request(`act_${checkedAdAccountId(run.ad_account_id)}/advideos`, { token, body });
+  return checkedId(id);
+}
+
+export async function getMetaAdVideoThumbnail(token, videoId) {
+  const id = checkedId(videoId);
+  const { status } = await request(id, { token, params: { fields: 'status' } });
+  if (status?.video_status === 'error') return { failed: true };
+  if (status?.video_status !== 'ready') return {};
+  const { data = [] } = await request(`${id}/thumbnails`, { token, params: { fields: 'uri,is_preferred' } });
+  const candidates = data.filter(({ uri }) => typeof uri === 'string' && uri.startsWith('https://'));
+  const thumbnail = candidates.find(({ is_preferred }) => is_preferred)?.uri ?? candidates[0]?.uri;
+  return { thumbnail };
+}
+
+export function createPausedInstagramVideoAd(token, run, { caption, thumbnail }, record) {
+  return createPausedCampaign(token, run, run.page_id, 'instagram', {
+    object_story_spec: JSON.stringify({
+      page_id: run.page_id,
+      instagram_user_id: run.instagram_user_id,
+      video_data: { video_id: run.video_id, image_url: thumbnail, message: caption },
+    }),
+  }, record);
+}
+
+export async function readMetaAdReview(token, accountId, adId) {
+  const ad = await request(checkedId(adId), { token, params: {
+    fields: 'id,account_id,effective_status,configured_status,preview_shareable_link',
+  } });
+  if (ad.id !== adId || ad.account_id !== accountId) throw new MetaAdsError('Meta returned an unexpected ad.');
+  let previewUrl = null;
+  try {
+    const url = new URL(ad.preview_shareable_link);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.searchParams.has('access_token')
+      && ['facebook.com', 'www.facebook.com', 'business.facebook.com', 'fb.me', 'www.instagram.com'].includes(url.hostname)) {
+      previewUrl = url.href;
+    }
+  } catch {
+    // Meta can omit the preview link while it prepares or reviews the ad.
+  }
+  const status = (value) => typeof value === 'string' && /^[A-Z_]{1,40}$/.test(value) ? value : null;
+  return { configuredStatus: status(ad.configured_status), effectiveStatus: status(ad.effective_status), previewUrl };
 }
 
 export async function readMetaCampaignInsights(token, accountId, { period, after }) {

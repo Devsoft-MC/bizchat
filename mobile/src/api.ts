@@ -476,12 +476,24 @@ export type StudioPaidPromotionApproval = {
 
 export type StudioPausedBoost = {
   id: string;
-  state: 'creating' | 'created_paused' | 'needs_review';
+  state: 'creating' | 'processing_video' | 'created_paused' | 'needs_review';
   ad_account_id: string;
-  story_id: string;
+  story_id: string | null;
+  video_id?: string | null;
   campaign_id: string | null;
   ad_id: string | null;
 };
+
+export type StudioMetaAdReview = {
+  configuredStatus: string | null;
+  effectiveStatus: string | null;
+  previewUrl: string | null;
+};
+
+export function getStudioMetaAdReview(token: string, destinationId: string) {
+  return apiRequest<{ review: StudioMetaAdReview }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/ad-review`, {}, token);
+}
 
 export function getStudioPostDestinations(token: string) {
   return apiRequest<{ destinations: StudioPostDestination[] }>('/studio/post-destinations', {}, token);
@@ -520,6 +532,20 @@ export function createStudioPausedBoost(token: string, destinationId: string, ve
     method: 'POST',
     body: JSON.stringify({ version, storyId, confirmPaused: true, outsideSpecialAdCategories: true }),
   }, token);
+}
+
+export function getStudioInstagramMinimumBudget(token: string, destinationId: string, adAccountId: string) {
+  return apiRequest<{ budgetMinor: number; currency: string }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/instagram-video-ad/minimum-budget`,
+    { method: 'POST', body: JSON.stringify({ adAccountId }) }, token);
+}
+
+export function prepareStudioInstagramAd(token: string, destinationId: string, version: number, pageAccountId?: string) {
+  return apiRequest<{ boost: StudioPausedBoost }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/instagram-video-ad`, {
+      method: 'POST',
+      body: JSON.stringify({ version, pageAccountId, confirmPaused: true, outsideSpecialAdCategories: true }),
+    }, token);
 }
 
 export function approveStudioPaidPromotionBrief(token: string, destinationId: string, version: number) {

@@ -107,4 +107,5 @@ psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrat
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/020_studio_paid_promotion_locations.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/021_studio_paid_promotion_approvals.sql
 psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/022_studio_paid_promotion_runs.sql
+psql -h localhost -p 5432 -d bizchat_local -v ON_ERROR_STOP=1 -f database/migrations/023_studio_instagram_paid_video.sql
 ```

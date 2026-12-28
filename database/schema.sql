@@ -731,9 +731,13 @@ CREATE TABLE IF NOT EXISTS studio_paid_promotion_runs (
   approval_id UUID NOT NULL,
   requested_by UUID NOT NULL,
   ad_account_id TEXT NOT NULL CHECK (ad_account_id ~ '^[0-9]{1,40}$'),
-  story_id TEXT NOT NULL CHECK (story_id ~ '^[0-9]{1,40}_[0-9]{1,40}$'),
+  story_id TEXT CHECK (story_id ~ '^[0-9]{1,40}_[0-9]{1,40}$'),
+  platform TEXT NOT NULL DEFAULT 'facebook',
+  page_id TEXT,
+  instagram_user_id TEXT,
+  video_id TEXT,
   approved_snapshot JSONB NOT NULL CHECK (jsonb_typeof(approved_snapshot) = 'object'),
-  state TEXT NOT NULL DEFAULT 'creating' CHECK (state IN ('creating', 'created_paused', 'needs_review')),
+  state TEXT NOT NULL DEFAULT 'creating' CHECK (state IN ('creating', 'processing_video', 'created_paused', 'needs_review')),
   campaign_id TEXT,
   ad_set_id TEXT,
   creative_id TEXT,
@@ -741,6 +745,14 @@ CREATE TABLE IF NOT EXISTS studio_paid_promotion_runs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (company_id, destination_id),
+  CONSTRAINT studio_paid_promotion_runs_source_check CHECK (
+    (platform = 'facebook' AND story_id IS NOT NULL AND page_id IS NULL AND instagram_user_id IS NULL
+      AND video_id IS NULL AND state <> 'processing_video')
+    OR (platform = 'instagram' AND story_id IS NULL AND page_id IS NOT NULL AND instagram_user_id IS NOT NULL
+      AND page_id ~ '^[0-9]{1,40}$' AND instagram_user_id ~ '^[0-9]{1,40}$'
+      AND (video_id IS NULL OR video_id ~ '^[0-9]{1,40}$')
+      AND (state NOT IN ('processing_video', 'created_paused') OR video_id IS NOT NULL))
+  ),
   CHECK (state <> 'created_paused' OR
     (campaign_id IS NOT NULL AND ad_set_id IS NOT NULL AND creative_id IS NOT NULL AND ad_id IS NOT NULL))
 );
