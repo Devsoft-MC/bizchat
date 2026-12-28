@@ -7,7 +7,8 @@ const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
 const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
 const mockStudioHome = process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
-const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1' || mockStudioHome;
+const mockPaidPromotion = Boolean(process.env.BIZCHAT_PAID_PROMOTION_PREVIEW);
+const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1' || mockStudioHome || mockPaidPromotion;
 const mockCompanySwitch = process.env.BIZCHAT_VISUAL_COMPANY_SWITCH === '1';
 const mockGroup = process.env.BIZCHAT_VISUAL_GROUP === '1';
 const mockPeople = process.env.BIZCHAT_VISUAL_PEOPLE === '1';
@@ -60,6 +61,7 @@ try {
       grants: [{ userId: user.id, role: 'publisher' }] };
     studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
+    if (mockPaidPromotion) studioDestination.promotion_mode = 'organic';
     const studioDraft = { id: 'removable-draft', created_by: user.id, status: 'draft', caption: 'Draft preview',
       media_name: 'draft-preview.png', media_type: 'image/png', cursor_time: new Date().toISOString() };
     if (mockStudio || mockInstagram) await page.routeWebSocket('**/*', (socket) => socket.close());
@@ -127,12 +129,20 @@ try {
           '/api/studio/posts': { posts: mockInstagram && !removedStudioDraft ? [studioDraft] : [], hasMore: false },
           '/api/studio/social-accounts': { accounts: removedStudioAccount ? [] : [studioAccount], instagramAvailable: mockInstagram },
           '/api/studio/members': { members: [] },
+          '/api/studio/meta-ads': {
+            configured: false,
+            connection: { connected: false, expired: false, permissions: [], expiresAt: null, connectedAt: null },
+            accounts: [],
+          },
           '/api/studio/post-destinations': { destinations: [studioDestination] },
+          '/api/studio/post-destinations/test-destination/paid-promotion': { brief: null, approval: null },
+          '/api/studio/post-destinations/test-destination/paid-promotion/accounts': { accounts: [] },
         };
         if (method === 'PATCH' && path === '/api/studio/post-destinations/test-destination') {
           const { action, version, scheduledAt, liveUrl, autoPublish } = route.request().postDataJSON();
           if (version !== studioDestination.version) throw new Error('Unexpected destination version');
           if (action === 'schedule') Object.assign(studioDestination, { scheduled_at: scheduledAt, auto_publish: autoPublish });
+          else if (action === 'set_promotion_mode' && mockPaidPromotion) studioDestination.promotion_mode = route.request().postDataJSON().promotionMode;
           else if (action === 'cancel_schedule') studioDestination.scheduled_at = null;
           else if (action === 'publish_manually') Object.assign(studioDestination, {
             status: 'published_manually', live_url: liveUrl, published_at: new Date().toISOString(),
@@ -238,7 +248,8 @@ try {
     if (process.env.BIZCHAT_INSTAGRAM_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_INSTAGRAM_PREVIEW });
     await button('Ready to publish').click();
     await button('Open publication for preview.png').click();
-    await button('Post now').waitFor();
+    await button('Post manually').waitFor();
+    if (await button('Choose paid promotion').count()) throw new Error('Paid promotion was offered without API support');
     await button('Schedule post').click();
     const planned = new Date(Date.now() + 300_000).toISOString().slice(0, 16);
     await page.getByLabel('Posting date and time').fill(planned);
@@ -281,6 +292,7 @@ try {
     await page.getByText('0 accounts', { exact: true }).waitFor();
     if (!removedStudioAccount) throw new Error('Account removal did not reach the API');
     await button('My drafts').click();
+    await button('Edit').click();
     await button('Remove draft').click();
     if (process.env.BIZCHAT_DRAFT_REMOVAL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_DRAFT_REMOVAL_PREVIEW, fullPage: true });
     await button('Keep draft').click();
@@ -364,13 +376,60 @@ try {
     await page.waitForTimeout(3_500);
     if (await answer.count() || await password.count() || callResponses.join() !== 'Bearer visual-check-token') throw new Error('Declining should not need the other organization password');
     console.log('Organization switch password checks passed.');
+  } else if (mockPaidPromotion) {
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    await button('1 Ready to publish').click();
+    await button('Open publication for preview.png').click();
+    await button('Choose paid promotion').click();
+    await button('Configure paid campaign brief').click();
+    await page.getByRole('heading', { name: 'Paid campaign planning brief' }).waitFor();
+    if (await button('Post manually').count()) throw new Error('A paid destination offered manual organic posting');
+    await button('Country: Select').click();
+    await page.getByLabel('Search country').fill('India');
+    const india = page.getByRole('radio', { name: 'India', exact: true });
+    await india.waitFor();
+    if (process.env.BIZCHAT_COUNTRY_PICKER_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_COUNTRY_PICKER_PREVIEW });
+    await india.click();
+    await button('Country: India').waitFor();
+    await button('Objective: Awareness').click();
+    await page.getByRole('radio', { name: 'Traffic', exact: true }).click();
+    await button('Planning radius: No radius').click();
+    await page.getByRole('radio', { name: '5 km', exact: true }).click();
+    await button('Currency: Indian rupee (INR)').click();
+    await page.getByRole('radio', { name: 'US dollar (USD)', exact: true }).click();
+    await button('Call to action: Learn more').click();
+    await page.getByRole('radio', { name: 'Shop now', exact: true }).click();
+    await page.getByLabel('City or region').fill('Kerala');
+    await page.getByLabel('Total budget').fill('25');
+    const start = new Date(Date.now() + 86_400_000).toISOString().slice(0, 16);
+    const end = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 16);
+    await page.getByLabel('Campaign start').fill(start);
+    await page.getByLabel('Campaign end').fill(end);
+    for (const field of [button('Country: India'), page.getByLabel('Campaign end'), button('Save planning brief')]) {
+      const bounds = await field.boundingBox();
+      if (!bounds || bounds.x < 0 || bounds.x + bounds.width > page.viewportSize().width) throw new Error('Paid form overflows the viewport');
+    }
+    await page.screenshot({ path: process.env.BIZCHAT_PAID_PROMOTION_PREVIEW, fullPage: true });
+    const saved = page.waitForRequest((req) => req.method() === 'PUT' && req.url().endsWith('/paid-promotion'));
+    await button('Save planning brief').click();
+    const brief = (await saved).postDataJSON();
+    if (brief.countryCode !== 'IN' || brief.areaName !== 'Kerala' || brief.objective !== 'traffic' || brief.radiusKm !== 5
+      || brief.currency !== 'USD' || brief.budgetMinor !== 2500 || brief.callToAction !== 'shop_now'
+      || brief.startsAt !== `${start}:00.000Z` || brief.endsAt !== `${end}:00.000Z` || brief.adAccountId !== null) {
+      throw new Error('Paid form did not submit the selected values');
+    }
+    await page.getByRole('heading', { name: 'Paid campaign planning brief' }).waitFor({ state: 'hidden' });
+    if (browserErrors.length) throw new Error(browserErrors.join('\n'));
+    console.log('Studio paid-promotion planning preview passed.');
   } else if (mockStudio) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
     await button('1 Ready to publish').click();
     await button('Open publication for preview.png').click();
     if (await button('Schedule post').count()) throw new Error('Scheduling was offered without an Instagram connection');
-    await button('Post now').click();
+    if (await button('Choose paid promotion').count()) throw new Error('Paid promotion was offered without API support');
+    await button('Post manually').click();
+    if (process.env.BIZCHAT_MANUAL_POST_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_MANUAL_POST_PREVIEW, fullPage: true });
     await page.getByLabel('Live post URL').fill('https://example.com/studio-post');
     await button('Save published link').click();
     await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
@@ -381,6 +440,7 @@ try {
       const url = new URL(req.url());
       return url.pathname === '/api/studio/posts' && url.searchParams.get('view') === 'create';
     });
+    if (!(await button('Posts').count())) await button('More').click();
     await button('Posts').click();
     await createPosts;
     await page.getByText('No Studio posts yet.', { exact: true }).waitFor();

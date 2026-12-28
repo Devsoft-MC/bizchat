@@ -23,11 +23,11 @@ Read this section first. It is the latest record of the project, and where an ol
 
 | Part | Status |
 | --- | --- |
-| Web app | Live on Vercel with the new design, Studio, translation, and caption alignment |
-| API | Live on the VPS from commit `d135a61` |
-| Database | Migrations 007 through 014 applied on 26 December |
+| Web app | The 28 December web release adds campaign planning selectors, clearer manual posting, and draft removal from the editor. Fully published posts are excluded from Create and remain in Publication history. |
+| API | The Contabo VPS runs the relevant Studio route and publisher updates from `21eb17b`. Paid-promotion planning is live. Meta Ads is unconfigured. |
+| Database | Migrations 007–016 were already present. Migrations 017–021 were applied to production on 27 December. |
 | Android | Installed apps still have the old design and cannot show the new company password prompt |
-| Git | Work is on branch `studio-workspace-and-account-security`; `main` is still the July release |
+| Git | The Studio release branch is `studio-workspace-and-account-security`. `main` is still on the July release. |
 
 ### Completed on 26 December
 
@@ -48,7 +48,7 @@ Read this section first. It is the latest record of the project, and where an ol
 5. **Caption alignment** (`d135a61`, migration 014): left, centre, right, or justify, saved with each post. It shows only inside Nexochat because social platforms display captions as plain text.
 6. **Translation enabled on the live server**: `STUDIO_OPENAI_API_KEY` and `STUDIO_OPENAI_MODEL` are set in `/etc/bizchat/backend.env`. Sarvam is optional and not configured.
 
-### How it was tested
+### Verification from the 26 December release
 
 - All 53 backend tests passed on PostgreSQL, and the app typecheck passed.
 - All 22 browser checks passed for the new design. The affected checks were run again for caption alignment.
@@ -68,18 +68,27 @@ Read this section first. It is the latest record of the project, and where an ol
 | Translation and audio | `backend/src/lib/studio-translation.js`, `backend/src/lib/studio-audio.js` |
 | Browser checks | `mobile/scripts/visual-check.mjs` |
 
-### Completed since the 26 December handoff: area-targeted paid-promotion foundation
+### Paid-promotion planning deployed on 27 December
 
-This is implemented in the workspace and covered by local tests. It is **not a live ad-publishing feature** and does not create campaigns or spend money.
+The live API can save a basic paid-promotion brief. The Meta Ads connection is unconfigured, and the application has no ad creation or spending workflow.
 
 1. **Organic vs. paid destination choice** — promotion route is stored per approved destination. Paid-selected destinations cannot be organically scheduled, auto-published, or manually marked as posted; the background publisher claims organic destinations only. Existing organic publishing remains in place.
 2. **Planning-only promotion brief** — stores objective, country/area, optional radius, proposed total budget/currency, call to action, and schedule. The radius is descriptive planning data only, not an applied Meta radius target.
 3. **Organization-scoped Meta Ads connection and account selection** — admin-only OAuth/account discovery, encrypted organization token storage, and selected-account inventory are implemented. The token is not sent to the mobile client.
 4. **Canonical city/region lookup** — authorized publishers can make a read-only Meta targeting-catalog search and save a returned city/region key with the brief. A successful lookup is not a delivery or audience guarantee.
 5. **Internal budget approval** — an organization admin can approve the exact saved brief version and proposed maximum budget. The approval is auditable, becomes non-current when the brief changes, and can be revoked with a reason. It is not Meta authorization or spend consent.
-6. **Schema and verification** — migrations 017–021, root schema/migration documentation, backend/mobile changes, and integration coverage are present. Migrations 017–021 were applied to the local `bizchat_local` database only. The targeted PostgreSQL workflow test, mobile typecheck, full backend test suite (45 passed, 2 skipped), and backend syntax check passed on 27 December.
+6. **Schema and verification** — migrations 017–021 passed rehearsal against a disposable PostgreSQL database created from the pre-promotion schema, then applied successfully to production. The PostgreSQL workflow test covered basic briefs and used mocked Meta responses for account, targeting and approval checks. On live, the read-only preflight and public API readiness check passed, and all five published records were present after the API restart. The browser tests used fixtures. A signed-in production test of saving a brief remains pending.
 
 Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes/studio-meta-ads.js`, `backend/src/routes/studio-paid-promotions.js`, `backend/src/routes/studio-post-destinations.js`, `backend/src/lib/studio-publisher.js`, `mobile/src/StudioPostDestinations.tsx`, `mobile/src/StudioSocialAccounts.tsx`, `mobile/src/api.ts`, `database/migrations/017_studio_destination_promotion_mode.sql` through `database/migrations/021_studio_paid_promotion_approvals.sql`, and `backend/test/studio-workflow.test.js`. The backend and database READMEs contain operational/API details.
+
+### Studio workflow and 28 December web release
+
+- On a phone, open Nexochat in the web browser. Under **More → My drafts**, open a destination version, choose **Edit caption → Save**, then **Submit destination**. An approver can approve it from **More → Content review**. The approved destination then appears under **More → Ready to publish**.
+- For organic publishing, **Schedule post** schedules automatic delivery when the social account and media format support it. **Post manually** opens the manual workflow. Publish the approved media and caption in the social app, then return and choose **Save published link**. Fully published source posts and destination versions are filtered out of Create. A post with unfinished destination versions remains there.
+- For paid planning, open an approved, unpublished destination and choose **Choose paid promotion → Configure paid campaign brief**. Save a basic plan with a country, city or region, budget, and schedule. A typed area is a planning note. Verified targets and internal budget approval require a configured Meta Ads connection, a selected active account, and a verified location.
+- Choose a country by name from a searchable list of 249 countries and territories. The form saves the ISO code automatically. Objective, account, radius, currency and call to action use selectors. Start and end use browser date and time pickers in the device time zone. The budget amount stays editable. The layout was checked at 320 px, and approval is offered only when the saved brief meets the prerequisites.
+- Promotion controls appear when the API reports paid-promotion support. The web build, typecheck, phone-width paid form submission check and organic manual publishing check passed. The selectors are in `mobile/src/StudioPostDestinations.tsx` and `mobile/src/campaign-countries.ts`. The browser checks are in `mobile/scripts/visual-check.mjs`.
+- Open a saved draft in the editor and choose **Remove draft**. Choose **Confirm removal** to delete the draft or **Keep draft** to continue editing.
 
 ### Paid-promotion work deliberately deferred — do these later only
 
@@ -91,7 +100,6 @@ Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes
 - [ ] Implement and test Meta campaign/ad-set/ad creation and launch only after the previous approvals and product authorization are complete. Do not add these as part of setup or testing by assumption.
 - [ ] Decide whether radius targeting should be added: it is currently saved only in the planning brief and is not submitted to Meta.
 - [ ] Add campaign performance/reporting and post-launch management only after campaign creation is explicitly approved.
-- [ ] Apply migrations 017–021 to the production database during an approved release; they have only been applied locally. Follow the production backup/release safeguards below and obtain approval before release.
 
 ### Other deferred project work
 
@@ -104,9 +112,11 @@ These items are also future work, not instructions to start now:
 5. Testing on real phones, then the Android release. Release Android last, after all other development is finished.
 6. Any additional social-platform publishing beyond the organic Instagram/Facebook support already described in the backend README.
 
-**Next action: none until the owner selects a deferred item.** When work resumes, read this handoff plus `backend/README.md` and `database/README.md`, verify the actual repository and Meta status, then update this handoff with the newly completed work and remaining items. Never infer that a deferred feature or production release is authorized.
+Saving a basic brief on a real phone with a production account remains to be verified. Check Meta's setup and review status before selecting any follow-up integration work. Read this handoff plus `backend/README.md` and `database/README.md` before changing the backend.
 
-### Release steps used today
+### Release procedure
+
+The 27 December paid-promotion API release used `/var/backups/bizchat/pre-release-paid-21eb17b.iudXF8` for the pre-release database dump, backend and settings archive, and previous files. The five migrations ran in a single transaction as `bizchat_app`. The replacement API passed a read-only check on a spare port before the matching files were installed and `bizchat-backend` restarted.
 
 1. Commit, then back up the database, uploads, settings, and code to `/var/backups/bizchat/pre-release-<time>`.
 2. Unpack the new backend beside the live one and start it on a spare port with a read-only database session.

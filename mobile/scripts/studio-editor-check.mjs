@@ -66,7 +66,7 @@ try {
   await page.getByText('Demo Instagram · Approved', { exact: true }).waitFor();
   await button('Publish').click();
   await button('Open publication for editor-preview-sample.png').filter({ hasText: suffix }).click();
-  if (await button('Post now').count() !== 2) throw new Error('Expected a manual posting action for each approved destination');
+  if (await button('Post manually').count() !== 2) throw new Error('Expected a manual posting action for each approved destination');
   if (errors.length) throw new Error(errors.join('\n'));
   console.log('Editor, grouped review, batch approval, and manual publishing actions verified against the local demo API.');
 } finally {

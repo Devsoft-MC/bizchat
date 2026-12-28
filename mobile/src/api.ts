@@ -406,7 +406,7 @@ export type StudioPostDestination = {
   media_type: StudioPost['media_type'];
   status: StudioPost['status'] | 'published_manually' | 'published';
   version: number;
-  promotion_mode: 'organic' | 'paid';
+  promotion_mode?: 'organic' | 'paid';
   review_note: string | null;
   live_url: string | null;
   scheduled_at: string | null;

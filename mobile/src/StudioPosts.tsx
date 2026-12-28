@@ -120,6 +120,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
 
   function edit(post: StudioPost | 'new' | null) {
     setEditing(post);
+    setConfirmRemoval(null);
     setMediaKind('any');
     setCaption(post && post !== 'new' ? post.caption : '');
     setAlign((post && post !== 'new' && post.caption_align) || 'left');
@@ -134,6 +135,19 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
 
   function updatePost(post: StudioPost) {
     setPosts((items) => [post, ...items.filter(({ id }) => id !== post.id)]);
+  }
+
+  function removeDraft(post: StudioPost) {
+    void run(async () => {
+      await removeStudioDraft(token, post);
+      setPosts((items) => items.filter(({ id }) => id !== post.id));
+      setConfirmRemoval(null);
+      if (editing !== 'new' && editing?.id === post.id) edit(null);
+      if (preview === post.id) setPreview(null);
+      if (choosing === post.id) setChoosing(null);
+      onDestinationAdded();
+      setNotice('Draft removed.');
+    });
   }
 
   function action(label: string, onPress: () => void, disabled = pending, primary = false) {
@@ -297,6 +311,14 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
           {wideEditor ? mediaPreview : null}
         </View>
         <View style={[styles.actions, styles.editorActions]}>
+          {draft && confirmRemoval !== draft.id ? action('Remove draft', () => setConfirmRemoval(draft.id)) : null}
+          {draft && confirmRemoval === draft.id ? <View style={styles.removalConfirmation}>
+            <Text style={{ color: theme.text }}>Remove this draft permanently from Studio?</Text>
+            <View style={styles.actions}>
+              {action('Confirm removal', () => removeDraft(draft))}
+              {action('Keep draft', () => setConfirmRemoval(null))}
+            </View>
+          </View> : null}
           {action(selectedAccounts.length ? 'Save destination drafts' : 'Save draft', () => save(false), cannotSave, !selectedAccounts.length)}
           {selectedAccounts.length ? action('Submit for review', () => save(true), cannotSave, true) : null}
         </View>
@@ -343,15 +365,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
             {removable && confirmRemoval === post.id ? <>
               <Text style={{ color: theme.text }}>Remove this draft and its draft versions from Studio?</Text>
               <View style={styles.actions}>
-                {action('Confirm removal', () => void run(async () => {
-                  await removeStudioDraft(token, post);
-                  setPosts((items) => items.filter(({ id }) => id !== post.id));
-                  setConfirmRemoval(null);
-                  if (preview === post.id) setPreview(null);
-                  if (choosing === post.id) setChoosing(null);
-                  onDestinationAdded();
-                  setNotice('Draft removed.');
-                }))}
+                {action('Confirm removal', () => removeDraft(post))}
                 {action('Keep draft', () => setConfirmRemoval(null))}
               </View>
             </> : null}
@@ -453,4 +467,5 @@ const styles = StyleSheet.create({
   account: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 8, padding: 10 },
   captionHeader: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
   editorActions: { justifyContent: 'flex-end' },
+  removalConfirmation: { flexBasis: '100%', gap: 8 },
 });
