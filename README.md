@@ -4,7 +4,7 @@ Nexochat is a device-first business communication platform for private collabora
 
 > Compatibility note: existing technical identifiers such as `bizchatdb`, `bizchat-api`, `/bizchat/api`, `com.devsoftmc.bizchat`, Firebase project IDs, repository paths, and deployment URLs remain unchanged during the rename so current installations and production integrations continue working.
 
-## Current Status and Handoff — 27 December 2026
+## Current Status and Handoff — 29 December 2026
 
 Read this section first. It is the latest record of the project, and where an older note below disagrees, this section is correct.
 
@@ -23,11 +23,19 @@ Read this section first. It is the latest record of the project, and where an ol
 
 | Part | Status |
 | --- | --- |
-| Web app | The 28 December web release adds campaign planning selectors, clearer manual posting, and draft removal from the editor. Fully published posts are excluded from Create and remain in Publication history. |
-| API | Contabo runs release `3b707bf` with the paused Instagram Reels setup route. The Facebook Page and Instagram account are connected to the selected Nexovant INR ad account. The test account is capped at ₹93.39. Ad creation remains paused-only; nothing activates or delivers an ad. |
-| Database | Migrations 007–016 were already present. Migrations 017–021 were applied on 27 December; migrations 022 and 023 are applied on 28 December. |
+| Web app | Phase 1 is live on 29 December. Creators submit a posting plan per social account. Reviewers edit, request changes, approve and publish, or approve and schedule. |
+| API | Release `2407efb` supports Organic, Paid and Both for Instagram MP4 Reels. A company administrator must explicitly authorize the displayed amount and confirm the ad category before paid delivery. The current account limit is ₹93.39. |
+| Database | Migrations through 024 are applied. Existing posts and paused setups were not queued for activation. |
 | Android | Installed apps still have the old design and cannot show the new company password prompt |
 | Git | The Studio release branch is `studio-workspace-and-account-security`. `main` is still on the July release. |
+
+### Phase 1 release on 29 December
+
+For new posts, select the social account and timing in the editor. Each account has its own review. The reviewer can edit the caption, location or timing before deciding. Paid uses the connected account's current minimum for a 24-hour Awareness campaign. Both waits for successful organic publication, then creates a separate ad. For scheduled campaigns the selected end time remains fixed. Manual posting remains available when automatic publishing is unavailable.
+
+The worker checks the approved amount, linked account, audience and video. Activation happens only after the campaign contents and budget are verified. Check Ads Manager for actual delivery and for any uncertain write. Historical reporting is deferred to Phase 2. Older instructions below describe legacy workflows.
+
+The release passed 53 backend tests with isolated PostgreSQL and simulated Meta requests, TypeScript, a phone-width review test and the web build. Production readiness, authentication and the web bundle were verified without placing a new ad. The rollback backup is in `/var/backups/bizchat/pre-release-2407efb` and the previous API is in `/opt/bizchat/backend-previous-2407efb`.
 
 ### Completed on 26 December
 
@@ -96,7 +104,7 @@ Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes
 
 - [ ] Configure and verify the Meta Ads Login for Business configuration, callback URL, private backend environment, and real organization authorization. Do not read or expose `.env` secrets.
 - [ ] Complete Meta App Review and Marketing API access-tier approval for the required permissions. The last user-shared dashboard state showed `ads_management`, `ads_read`, and the access tier as staged/ready for testing, not submitted/approved. Business Verification was verified, but that alone does not grant API access.
-- [ ] Decide whether to implement any workflow that activates paused ads, enables delivery, or incurs spend. The current boost creates campaign, ad-set, creative, and ad objects as paused only; no route activates them. Before adding activation, define spend controls, limits, final confirmation, failure/retry policy, and audit requirements.
+- [x] Phase 1 adds authorized Instagram Reel activation. Legacy paused boosts keep their original behavior.
 - [ ] Verify production Meta configuration and a signed-in organization workflow only after the app permissions, Login for Business configuration, callback, and test account are approved.
 - [ ] Reconcile any partial paused-boost setup in Ads Manager before manual action. Studio stores returned object IDs and will not automatically retry a write with an unknown outcome.
 
