@@ -570,6 +570,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
       <PeopleDirectoryScreen token={token} hidden={!inTeam} request={teamRequest} canCreateContent={canCreateContent}
         onStudioTab={hasStudio ? target => {
           if (target === 'Meeting' || target === 'Team') openTeam(target === 'Meeting' ? 'schedule' : 'chats');
+          else if (target === 'Story') openWorkspace('story');
           else if (target === 'Post' || target === 'Video') openWorkspace('create', target === 'Video' ? 'video' : 'image');
           else openWorkspace(target === 'More' ? 'more' : target === 'Home' ? 'home' : 'plan');
         } : undefined} onUnread={setUnread} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled}

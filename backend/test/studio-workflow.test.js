@@ -881,6 +881,66 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   await db.query("UPDATE studio_post_destinations SET status='published', published_at=now(),provider_media_id='703',live_url='https://www.instagram.com/reel/example/' WHERE id=$1",[both.id]);
   await deliverNextAd(db);
   assert.equal(uploads,3);
+  const storyPlan = {accounts:[second.id,facebook.id],times:[null,null],draft:false};
+  const storyUpload = plan => api(admin,'post','/stories').field('plan',JSON.stringify(plan))
+    .attach('media',photo,'first.png').attach('media',reel,'second.mp4');
+  await storyUpload({...storyPlan,times:[new Date(Date.now()+3600000).toISOString(),null]}).expect(400);
+  const createdStories = await storyUpload(storyPlan);
+  assert.equal(createdStories.status,201,JSON.stringify(createdStories.body));
+  const storyPath = account => '/stories/'+createdStories.body.groups.find(g=>g.account===account.id).id;
+  const approval = {action:'approve',times:[null,null],versions:[1,1]};
+  await api(admin,'post',storyPath(second)).send(approval).expect(200);
+  await api(admin,'post',storyPath(second)).send(approval).expect(409);
+  const storyRows = async account => (await db.query("SELECT status,publish_error FROM studio_post_destinations WHERE review_plan->>'storyId'=$1 ORDER BY caption",[storyPath(account).split('/').pop()])).rows;
+  assert.deepEqual((await storyRows(facebook)).map(r=>r.status),['in_review','in_review']);
+  await api(admin,'post',storyPath(facebook)).send(approval).expect(200);
+  const prevFetch = globalThis.fetch;
+  const storyCalls = [];
+  globalThis.fetch = async (url,options={})=>{
+    const edge = new URL(url).pathname.split('/').pop();
+    const body = options.body;
+    if(edge==='media'){
+      const payload=JSON.parse(body);
+      assert.equal(payload.media_type,'STORIES');
+      assert.equal(payload.caption,undefined);
+      storyCalls.push(payload.image_url?'image':'video');
+      return Response.json({id:'901'});
+    }
+    if(edge==='901') return Response.json({status_code:'FINISHED'});
+    if(edge==='media_publish') return Response.json({id:'902'});
+    if(edge==='photos'){
+      assert.equal(body.get('published'),'false');
+      return Response.json({id:'903'});
+    }
+    if(edge==='photo_stories'){
+      assert.equal(body.get('photo_id'),'903');
+      storyCalls.push('photo_stories');
+      return Response.json({success:true,post_id:'904'});
+    }
+    if(edge==='905'){
+      assert.ok(options.headers.file_url);
+      return Response.json({success:true});
+    }
+    if(edge==='video_stories'){
+      if(body.get('upload_phase')==='start') return Response.json({video_id:'905',upload_url:'https://rupload.facebook.com/video-upload/905'});
+      assert.equal(body.get('video_id'),'905');
+      storyCalls.push('video_stories');
+      return Response.json({success:true,post_id:'906'});
+    }
+    throw Error('Unexpected edge '+edge);
+  };
+  try {
+    for(let i=0;i<4;i++){
+      await db.query("UPDATE studio_post_destinations SET publish_next_at=now() WHERE review_plan ? 'storyId'");
+      await publishDue(db);
+    }
+    for(const account of [second,facebook]){
+      const rows=await storyRows(account);
+      assert.deepEqual(rows.map(r=>r.status),['published','published'],JSON.stringify(rows));
+    }
+    assert.deepEqual(storyCalls.filter(c=>!c.endsWith('_stories')),['image','video']);
+    assert.deepEqual(storyCalls.filter(c=>c.endsWith('_stories')),['photo_stories','video_stories']);
+  } finally { globalThis.fetch=prevFetch; }
   const callsBeforeRefresh = adsMeta.mock.callCount();
   refreshed = true;
   await api(admin, 'post', '/meta-ads/refresh').expect(200, { accountsFound: 1 });

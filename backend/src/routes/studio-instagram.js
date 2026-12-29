@@ -96,7 +96,7 @@ export function createStudioMediaRouter(db) {
       `SELECT COALESCE(r.media, p.media) AS media, p.media_type FROM studio_post_destinations d
        JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
        JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
-       LEFT JOIN studio_reel_preparations r ON r.company_id = p.company_id AND r.post_id = p.id AND a.platform = 'instagram'
+       LEFT JOIN studio_reel_preparations r ON r.company_id = p.company_id AND r.post_id = p.id AND a.platform = 'instagram' AND d.review_plan->>'storyId' IS NULL
        WHERE d.id = $1 AND d.auto_publish AND d.status = 'approved' AND d.publish_state = 'processing'`,
       [link.destinationId]
     );

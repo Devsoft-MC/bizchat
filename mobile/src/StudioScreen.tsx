@@ -1,3 +1,4 @@
+import { StoryComposer } from './StudioStories';
 import MobileDashboard from './MobileDashboard';
 import StudioBar from './StudioBar';
 import { useEffect, useRef, useState } from 'react';
@@ -19,9 +20,9 @@ import { fonts, GradientButton, Initials, initialsOf, Logo, ThemeButton } from '
 const roleLabels = { editor: 'Editor', approver: 'Approver' } as const;
 const studioRoles = ['editor', 'approver'] as const;
 type StudioAccess = Awaited<ReturnType<typeof getStudioAccess>>;
-export type WorkspaceSection = 'content' | 'home' | 'plan' | 'create' | 'review' | 'publish' | 'accounts' | 'members' | 'admin' | 'users' | 'departments' | 'more';
+export type WorkspaceSection = 'story' | 'content' | 'home' | 'plan' | 'create' | 'review' | 'publish' | 'accounts' | 'members' | 'admin' | 'users' | 'departments' | 'more';
 const titles: Record<WorkspaceSection, string> = {
-  content: 'My Content', home: 'Home', plan: 'Plan', create: 'Create', publish: 'Publish', review: 'Content review',
+  story: 'Create Story', content: 'My Content', home: 'Home', plan: 'Plan', create: 'Create', publish: 'Publish', review: 'Content review',
   accounts: 'Social accounts', members: 'Roles & permissions', admin: 'Admin overview', users: 'Users', departments: 'Departments', more: 'More',
 };
 type NavItem = { label: string; icon: LucideIcon; onPress: () => void; selected?: boolean; count?: number };
@@ -117,7 +118,7 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
   const contentGroups: { title: string; items: NavItem[] }[] = workspace ? [
     { title: 'Plan', items: [go('Content calendar', CalendarDays, 'plan')] },
     ...(canReadPosts || canEdit || access?.canReview ? [{ title: 'Create', items: [
-      ...(canCreateHere ? [{ label: 'New post', icon: SquarePen, onPress: () => navigate('create', 'any'), selected: section === 'create' && Boolean(startNew) }] : []),
+      ...(canCreateHere ? [{ label: 'New post', icon: SquarePen, onPress: () => navigate('create', 'any'), selected: section === 'create' && Boolean(startNew) }, go('New Story', SquarePen, 'story')] : []),
       go(canEdit ? 'My drafts' : 'Posts', FileText, 'create'),
       ...(access?.canReview ? [go('Content review', ClipboardCheck, 'review')] : []),
     ] }] : []),
@@ -284,6 +285,8 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
             canTranslate={access.translationProviders.openai} languages={access.translationLanguages}
             onDestinationAdded={openDestinationVersions} />
         ) : null}
+        {canCreateHere && access && section === 'story' && <StoryComposer token={token} userId={access.userId}
+          admin={access.canManageMembers} onDone={draft => navigate(draft ? 'create' : 'review')} />}
         {workspace && destinationSection && access ? (
           <StudioPostDestinations key={`destinations:${destinationSection}:${publishView}`} mobile={!wide} onMeetings={() => onTeam('meetings')} initialView={publishView} token={token} userId={access.userId} section={destinationSection}
             admin={access.canManageMembers} revision={destinationRevision} timezone={access.company.timezone} />
@@ -315,9 +318,10 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
       </View>
       </View>
       {!wide && workspace ? (
-        <StudioBar active={section === 'home' ? 'Home' : section === 'plan' ? 'Plan' : section === 'create' && startNew ? 'Create' : 'More'}
+        <StudioBar active={section === 'home' ? 'Home' : section === 'plan' ? 'Plan' : section === 'story' || section === 'create' && startNew ? 'Create' : 'More'}
           unread={unread} canCreate={canCreateHere} onChoose={item => {
             if (item === 'Team' || item === 'Meeting') onTeam(item === 'Team' ? 'chats' : 'schedule');
+            else if (item === 'Story') navigate('story');
             else if (item === 'Video' || item === 'Post') navigate('create', item === 'Video' ? 'video' : 'image');
             else navigate(item === 'Home' ? 'home' : item === 'Plan' ? 'plan' : 'more');
           }}/>

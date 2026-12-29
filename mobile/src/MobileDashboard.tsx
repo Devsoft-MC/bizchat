@@ -14,16 +14,32 @@ export function needsAttention(post: StudioPostDestination) {
 }
 
 export function upcomingItems(posts: StudioPostDestination[], meetings: Meeting[], userId: string, now: number) {
+  const storySlots = new Map<string, StudioPostDestination[]>();
   const schedule = posts.flatMap(post => {
     const pending = post.status === 'in_review';
     const time = pending ? post.review_plan?.scheduledAt : post.status === 'approved' ? post.scheduled_at : null;
     if (!time || Date.parse(time) <= now || needsAttention(post)) return [];
+    if (post.review_plan?.storyId) {
+      const key = [post.review_plan.storyId, Date.parse(time), post.status].join('/');
+      const slot = storySlots.get(key) ?? [];
+      slot.push(post);
+      storySlots.set(key, slot);
+      return [];
+    }
     const kind = post.media_type === 'video/mp4' ? post.platform === 'instagram' ? 'Reel' : 'video' : 'post';
     const mode = post.review_plan?.mode ?? post.promotion_mode;
     const promotion = mode === 'paid' ? 'Paid' : mode === 'both' ? 'Organic + paid' : 'Organic';
     return [{ id: post.id, time, title: studioPlatformLabels[post.platform] + ' ' + kind,
       detail: promotion + ' · ' + (pending ? 'Pending approval' : 'Scheduled'), post }];
   });
+  for (const slot of storySlots.values()) {
+    const post = slot[0];
+    const pending = post.status === 'in_review';
+    const time = pending ? post.review_plan!.scheduledAt! : post.scheduled_at!;
+    const label = slot.length > 1 ? slot.length + ' Stories' : 'Story';
+    schedule.push({ id: post.id, time, title: (slot.length > 1 ? label + ' · ' + studioPlatformLabels[post.platform] : studioPlatformLabels[post.platform] + ' Story'),
+      detail: post.display_name + ' · ' + (pending ? 'Pending approval' : 'Scheduled'), post });
+  }
   const events = meetings.filter(m => m.status === 'scheduled' && Date.parse(m.starts_at) > now
     && !m.participants?.some(p => p.id === userId && p.status === 'declined'))
     .map(m => ({ id: m.id, time: m.starts_at, title: m.title, detail: 'Meeting · ' + m.duration_minutes + ' min', post: null }));
@@ -111,11 +127,14 @@ export default function MobileDashboard(props: Props) {
   const agenda = upcomingItems(items, meetings, user.id, now.getTime()).filter(item => today(item.time));
   const missed = calls.filter(c => today(c.created_at) && c.created_by !== user.id &&
     (c.participant_status === 'missed' || (!c.participant_status && c.status === 'missed'))).length;
+  const countSets = (rows: StudioPostDestination[]) =>
+    new Set(rows.map(p => p.review_plan?.storyId ?? p.id)).size;
   const reviews = posts.filter(p => canReviewPosts && p.status === 'in_review').length
-    + items.filter(p => p.can_approve && p.status === 'in_review').length;
-  const changes = [...posts, ...items].filter(p => p.status === 'changes_requested' &&
-    (p.created_by === user.id || user.role === 'company_admin')).length;
-  const failed = items.filter(needsAttention).length;
+    + countSets(items.filter(p => p.can_approve && p.status === 'in_review'));
+  const requested = (p: { status: string; created_by?: string | null }) => p.status === 'changes_requested'
+    && (p.created_by === user.id || user.role === 'company_admin');
+  const changes = posts.filter(requested).length + countSets(items.filter(requested));
+  const failed = countSets(items.filter(needsAttention));
   const actions = reviews + changes + failed;
   return <View style={{ gap: 16 }}>
     <View style={{ gap: 5, paddingVertical: 4 }}>

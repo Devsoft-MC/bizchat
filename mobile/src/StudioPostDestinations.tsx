@@ -1,3 +1,4 @@
+import { StoryReview } from './StudioStories';
 import MobilePlan from './MobilePlan';
 import { needsAttention } from './MobileDashboard';
 import StudioPlan, { organicPlan, budget, planProblem } from './StudioPlan';
@@ -233,12 +234,15 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   if (view === 'Scheduled') visible.sort((a, b) => Date.parse(a.scheduled_at!) - Date.parse(b.scheduled_at!));
   if (view === 'Publication history') visible.sort((a, b) => Date.parse(b.published_at!) - Date.parse(a.published_at!));
 
+  const groupId = (item: StudioPostDestination) => item.review_plan?.storyId ?? item.post_id;
+  const firstStory = (item: StudioPostDestination, index: number, list: StudioPostDestination[]) =>
+    !item.review_plan?.storyId || list.findIndex(other => groupId(other) === groupId(item)) === index;
   const grouped = section === 'review' || section === 'publish';
   const groups = new Map<string, StudioPostDestination[]>();
   for (const item of grouped ? visible : []) {
-    const existing = groups.get(item.post_id);
+    const existing = groups.get(groupId(item));
     if (existing) existing.push(item);
-    else groups.set(item.post_id, [item]);
+    else groups.set(groupId(item), [item]);
   }
   function can(item: StudioPostDestination, role: StudioAccountRole) {
     return admin || Boolean(accounts.find(({ id }) => id === item.account_id)?.grants
@@ -248,16 +252,23 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
     setRefresh((value) => value + 1);
   }
   function card(item: StudioPostDestination) {
+    if (item.review_plan?.storyId) {
+      const stories = items.filter(other => groupId(other) === groupId(item))
+        .sort((a,b) => a.review_plan!.position! - b.review_plan!.position!);
+      return <StoryReview key={groupId(item)+stories.map(s=>s.version).join('-')} items={stories}
+        token={token} canEdit={can(item,'editor')} canReview={can(item,'approver')} onUpdated={reload}
+        preview={story => <ReviewMedia token={token} item={story} />} />;
+    }
     return <DestinationCard key={`${item.id}:${item.version}`} item={item} token={token} admin={admin} dateFormat={dateFormat}
       facebookPages={accounts.filter(({ platform, connection_status }) => platform === 'facebook' && connection_status === 'connected')}
       can={(role) => can(item, role)} onUpdated={reload} />;
   }
   const calendarItem = accountItems.find(({ id, status, scheduled_at }) =>
     id === calendarDestination && (mobile || status === 'published_manually' || status === 'published' || (status === 'approved' && scheduled_at)));
-  const detail = accountItems.filter(({ post_id }) => post_id === openPost);
-  const detailItems = mobile && grouped ? visible.filter(item => item.post_id === openPost) : section === 'review' ? detail.filter(({ status }) => status !== 'draft')
+  const detail = accountItems.filter(item => groupId(item) === openPost);
+  const detailItems = mobile && grouped ? visible.filter(item => groupId(item) === openPost) : section === 'review' ? detail.filter(({ status }) => status !== 'draft')
     : detail.filter(({ status }) => status === 'approved' || status === 'published_manually' || status === 'published');
-  const batchItems = detailItems.filter((item) => section === 'review'
+  const batchItems = detailItems.filter(item => !item.review_plan?.storyId).filter((item) => section === 'review'
     ? item.status === 'in_review' && can(item, 'approver')
     : !item.ad_delivery && item.status === 'approved' && item.promotion_mode !== 'paid' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
       && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
@@ -323,12 +334,12 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
         </>
       ) : null}
       {view !== 'Content calendar' && !visible.length && !detailItems.length && !loading && !error ? <Text style={{ color: theme.muted }}>No posts in this view.</Text> : null}
-      {!grouped && view !== 'Content calendar' ? visible.map(card) : null}
+      {!grouped && view !== 'Content calendar' ? visible.filter(firstStory).map(card) : null}
       {grouped && !detailItems.length ? [...groups].map(([postId, group]) => (
         <Pressable key={postId} accessibilityRole="button" accessibilityLabel={`Open ${section === 'review' ? 'review' : 'publication'} for ${group[0].media_name}`}
           onPress={() => setOpenPost(postId)} style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <Text numberOfLines={2} style={[styles.title, { color: theme.text }]}>{group[0].source_caption || group[0].caption || group[0].media_name}</Text>
-          <Text style={{ color: theme.muted }}>{group.map(studioAccountLabel).join(' · ')}</Text>
+          <Text numberOfLines={2} style={[styles.title, { color: theme.text }]}>{group[0].review_plan?.storyId ? 'Story set · ' + group[0].review_plan.count + ' items' : group[0].source_caption || group[0].caption || group[0].media_name}</Text>
+          <Text style={{ color: theme.muted }}>{[...new Set(group.map(studioAccountLabel))].join(' · ')}</Text>
         </Pressable>
       )) : null}
       {grouped && detailItems.length ? (
@@ -337,14 +348,14 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
             <Text style={{ color: theme.accent }}>{section === 'review' ? 'Back to review queue' : mobile ? 'Back to '+mobileTitle : 'Back to publishing queue'}</Text>
           </Pressable>
           <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>
-            {detailItems[0].source_caption || detailItems[0].media_name}
+            {detailItems[0].review_plan?.storyId ? 'Story review' : detailItems[0].source_caption || detailItems[0].media_name}
           </Text>
-          {Platform.OS === 'web' && section === 'review' ? <ReviewMedia key={detailItems[0].id} token={token} item={detailItems[0]} /> : null}
+          {Platform.OS === 'web' && section === 'review' && !detailItems[0].review_plan?.storyId ? <ReviewMedia key={detailItems[0].id} token={token} item={detailItems[0]} /> : null}
           {batchItems.length > 1 && batchItems.length <= 10 && section === 'publish' && view !== 'Publication history' ? (
             <BatchDestinationActions key={batchItems.map(({ id, version }) => `${id}:${version}`).join(',')}
               token={token} postId={openPost} items={batchItems} onUpdated={reload} />
           ) : null}
-          {detailItems.map(card)}
+          {detailItems.filter(firstStory).map(card)}
         </View>
       ) : null}
     </View>

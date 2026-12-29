@@ -410,6 +410,7 @@ export type StudioPost = {
 };
 
 export type ReviewPlan = {
+  storyId?: string; position?: number; count?: number;
   mode: 'organic' | 'paid' | 'both'; scheduledAt: string | null;
   account?: string; page?: string; budgetMinor?: number; currency?: string;
   location?: StudioMetaAdsLocation; query?: string;
@@ -1035,4 +1036,22 @@ export async function createUser(token: string, form: UserForm) {
     body: JSON.stringify(payload),
   }, token);
   return result.user;
+}
+
+export async function saveStories(token:string, files:File[], accounts:string[], times:(string|null)[], draft:boolean) {
+  const body = new FormData();
+  body.append('plan',JSON.stringify({accounts,times,draft}));
+  files.forEach(file=>body.append('media',file,file.name));
+  const response = await fetch(API_URL+'/studio/stories',{method:'POST',headers:{Authorization:'Bearer '+token},body});
+  if (!response.ok) {
+    const data = await response.json().catch(()=>({}));
+    throw new ApiError(data.error?.message || 'Unable to save Stories.',response.status,data.error?.code);
+  }
+}
+
+export type StoryAction = 'approve'|'changes'|'submit'|'cancel';
+export function decideStories(token:string, items:StudioPostDestination[], action:StoryAction, times:(string|null)[], note:string) {
+  return apiRequest('/studio/stories/'+items[0].review_plan!.storyId,{
+    method:'POST',body:JSON.stringify({action,times,versions:items.map(i=>i.version),note})
+  },token);
 }

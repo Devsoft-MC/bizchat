@@ -2,7 +2,7 @@ import {
   containerStatus, createContainer, decryptToken, findPublished, InstagramError, mediaError,
   mediaPermalink, publishContainer
 } from './instagram.js';
-import { facebookConfigured, FacebookError, publishFacebookPhoto } from './facebook.js';
+import { facebookConfigured, FacebookError, publishFacebookPhoto, publishFacebookStory } from './facebook.js';
 import { sendPushNotifications } from './push-notifications.js';
 
 const maxAttempts = 6;
@@ -54,7 +54,13 @@ async function claim(db) {
          AND d.publish_state IS DISTINCT FROM 'failed'
          AND (d.publish_next_at IS NULL OR d.publish_next_at <= clock_timestamp())
          AND c.status = 'active' AND c.settings->'studioEnabled' = 'true'::jsonb
-         AND (a.platform <> 'instagram' OR p.media_type <> 'video/mp4' OR r.media IS NOT NULL OR r.error IS NOT NULL
+         AND (d.review_plan->>'storyId' IS NULL OR NOT EXISTS (
+           SELECT 1 FROM studio_post_destinations earlier
+           WHERE earlier.company_id=d.company_id AND earlier.account_id=d.account_id
+             AND earlier.review_plan->>'storyId'=d.review_plan->>'storyId'
+             AND (earlier.review_plan->>'position')::int < (d.review_plan->>'position')::int
+             AND earlier.status <> 'published' AND earlier.publish_state IS DISTINCT FROM 'failed'))
+         AND (d.review_plan->>'storyId' IS NOT NULL OR a.platform <> 'instagram' OR p.media_type <> 'video/mp4' OR r.media IS NOT NULL OR r.error IS NOT NULL
            OR d.publish_container_id IS NOT NULL OR d.publish_sent_at IS NOT NULL)
        ORDER BY COALESCE(d.publish_next_at, d.scheduled_at) LIMIT 5 FOR UPDATE OF d SKIP LOCKED
      ), claimed AS (
@@ -86,27 +92,32 @@ async function finish(db, job, token, found) {
   await save(db, job, `status = 'published', published_at = clock_timestamp(), published_by = scheduled_by,
     provider_media_id = $3, live_url = $4, publish_state = NULL, publish_error = NULL, publish_next_at = NULL,
     updated_at = clock_timestamp()`, [found?.id ?? null, found?.permalink ?? null]);
-  if (!found?.id || found.permalink) return;
+  if (job.review_plan?.storyId || !found?.id || found.permalink) return;
   // The post is live and recorded. A missing link must never cause a second post.
   const link = await mediaPermalink(token, found.id).catch(() => null);
   if (link) await db.query("UPDATE studio_post_destinations SET live_url = $2 WHERE id = $1 AND status = 'published'", [job.id, link]);
 }
 
 async function step(db, job) {
+  const story = Boolean(job.review_plan?.storyId);
+  if (story && job.review_plan.providerId !== job.provider_user_id)
+    throw new InstagramError('The connected account changed. Review the Story again.');
   if (job.missed && !job.publish_container_id && !job.publish_sent_at && !job.publish_attempts) {
     throw new InstagramError('The posting time was missed by more than 6 hours, so it was not posted. Publish it now or choose a new time.');
   }
   if (job.platform === 'facebook') {
-    if (job.publish_sent_at) throw new FacebookError('Facebook may have received this photo. Check the Page before posting it again.');
+    if (job.publish_sent_at) throw new FacebookError('Facebook may have received this media. Check the Page before posting it again.');
     if (!facebookConfigured()) throw new FacebookError('Facebook publishing is unavailable. Check the server setup before rescheduling.');
-    if (job.media_type === 'video/mp4') throw new FacebookError('Facebook automatic posting currently supports photos. Post this video manually.');
+    if (!story && job.media_type === 'video/mp4') throw new FacebookError('Facebook automatic posting currently supports photos. Post this video manually.');
     const token = readToken(job);
     await save(db, job, 'publish_sent_at = clock_timestamp(), publish_error = NULL');
     let photo;
     try {
-      photo = await publishFacebookPhoto({ token, userId: job.provider_user_id, destinationId: job.id, caption: job.caption });
+      photo = story ? await publishFacebookStory({token, userId:job.provider_user_id, destinationId:job.id, video:job.media_type==='video/mp4'})
+        : await publishFacebookPhoto({ token, userId: job.provider_user_id, destinationId: job.id, caption: job.caption });
     } catch (error) {
       if (error instanceof FacebookError && error.definite) await save(db, job, 'publish_sent_at = NULL');
+      else if (story) throw new FacebookError('Check Facebook before retrying. Story publication was not confirmed.');
       throw error;
     }
     await finish(db, job, token, photo);
@@ -114,10 +125,10 @@ async function step(db, job) {
   }
   const token = readToken(job);
   if (!job.publish_container_id) {
-    if (job.media_type === 'video/mp4' && job.reel_error) throw new InstagramError(job.reel_error);
+    if (!story && job.media_type === 'video/mp4' && job.reel_error) throw new InstagramError(job.reel_error);
     if (job.publish_sent_at) throw new InstagramError('Studio could not identify the original upload. Check Instagram before posting again.');
     const container = await createContainer({
-      token, userId: job.provider_user_id, destinationId: job.id, mediaType: job.media_type, caption: job.caption
+      token, userId: job.provider_user_id, destinationId: job.id, mediaType: job.media_type, caption: job.caption, story
     });
     await save(db, job, `publish_container_id = $3, publish_container_at = clock_timestamp(), publish_sent_at = NULL,
       publish_attempts = 0, publish_error = NULL,
@@ -127,7 +138,7 @@ async function step(db, job) {
 
   const { code, subcode } = await containerStatus(token, job.publish_container_id);
   if (code === 'PUBLISHED') {
-    const found = await findPublished(token, job.provider_user_id, job.caption, job.publish_sent_at ?? job.publish_container_at).catch(() => null);
+    const found = story ? null : await findPublished(token, job.provider_user_id, job.caption, job.publish_sent_at ?? job.publish_container_at).catch(() => null);
     await finish(db, job, token, found);
     return;
   }

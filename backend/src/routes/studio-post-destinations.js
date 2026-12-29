@@ -169,7 +169,7 @@ export function addStudioPostDestinationRoutes(router, db) {
       const paid = plan.mode!=='organic';
       const organic = plan.mode!=='paid';
       const target = [request.studio.id,request.params.destinationId,request.auth.sub,admin,approving?'approver':'editor'];
-      const condition = `d.company_id=$1 AND d.id=$2 AND ${permission} AND d.version=$6 AND d.ad_delivery IS NULL
+      const condition = `d.company_id=$1 AND d.id=$2 AND ${permission} AND d.version=$6 AND d.review_plan->>'storyId' IS NULL AND d.ad_delivery IS NULL
         AND d.status IN (${approving ? "'in_review'" : "'draft','changes_requested'"})`;
       const {rows:[item]} = await db.query(`SELECT d.post_id,d.account_id,a.platform,p.media_type
         FROM studio_post_destinations d JOIN studio_posts p ON p.id=d.post_id
@@ -213,12 +213,12 @@ export function addStudioPostDestinationRoutes(router, db) {
       `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url, d.promotion_mode, d.review_plan, d.ad_delivery,
               d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error, d.publish_next_at,
               (d.publish_container_id IS NOT NULL) AS media_prepared, (d.publish_sent_at IS NOT NULL) AS publish_sent,
-              CASE WHEN a.platform = 'instagram' AND p.media_type = 'video/mp4' THEN
+              CASE WHEN a.platform = 'instagram' AND p.media_type = 'video/mp4' AND d.review_plan->>'storyId' IS NULL THEN
                 CASE WHEN r.media IS NOT NULL THEN 'ready' WHEN r.error IS NOT NULL THEN 'failed'
                   WHEN r.lease_until > clock_timestamp() THEN 'preparing'
                   WHEN d.status IN ('in_review', 'approved') THEN 'queued' END
               END AS reel_preparation, r.error AS reel_error,
-              ((a.platform = 'instagram' AND $4::boolean OR a.platform = 'facebook' AND $5::boolean AND p.media_type <> 'video/mp4')
+              ((a.platform = 'instagram' AND $4::boolean OR a.platform = 'facebook' AND $5::boolean AND (d.review_plan->>'storyId' IS NOT NULL OR p.media_type <> 'video/mp4'))
                 AND ${connected}) AS can_auto_publish, p.caption AS source_caption, p.caption_align, p.created_by,
               d.updated_at,
               ($3::boolean OR EXISTS (
@@ -251,7 +251,8 @@ export function addStudioPostDestinationRoutes(router, db) {
          UPDATE studio_posts p SET destination_mode = true
          FROM target t
          WHERE p.company_id = $1 AND p.id = $5 AND (p.created_by = $3 OR $4::boolean)
-           AND p.status = 'draft'
+           AND p.status = 'draft' AND NOT EXISTS (SELECT 1 FROM studio_post_destinations sd
+             WHERE sd.post_id=p.id AND sd.review_plan->>'storyId' IS NOT NULL)
          RETURNING p.company_id, p.id, t.id AS account_id
        ), inserted AS (
          INSERT INTO studio_post_destinations (company_id, post_id, account_id, caption)
@@ -294,7 +295,7 @@ export function addStudioPostDestinationRoutes(router, db) {
          JOIN jsonb_to_recordset($6::jsonb) AS target(id uuid, version integer)
            ON d.id = target.id AND d.version = target.version
          WHERE d.company_id = $1 AND d.post_id = $2 AND ${permission}
-           AND d.status = ANY($7::text[]) AND d.ad_delivery IS NULL AND ${['approve','submit','set_promotion_mode'].includes(action) ? 'd.review_plan IS NULL' : 'TRUE'} AND ${config.condition ?? 'TRUE'}
+           AND d.status = ANY($7::text[]) AND d.review_plan->>'storyId' IS NULL AND d.ad_delivery IS NULL AND ${['approve','submit','set_promotion_mode'].includes(action) ? 'd.review_plan IS NULL' : 'TRUE'} AND ${config.condition ?? 'TRUE'}
          ORDER BY d.id FOR UPDATE OF d
        )
        UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
@@ -319,7 +320,7 @@ export function addStudioPostDestinationRoutes(router, db) {
     const { rows: [destination] } = await db.query(
       `UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
        WHERE d.company_id = $1 AND d.id = $2 AND ${permission} AND d.version = $6 AND d.status = ANY($7::text[])
-         AND d.ad_delivery IS NULL AND ${['approve','submit','set_promotion_mode'].includes(action) ? 'd.review_plan IS NULL' : 'TRUE'} AND ${config.condition ?? 'TRUE'}
+         AND d.review_plan->>'storyId' IS NULL AND d.ad_delivery IS NULL AND ${['approve','submit','set_promotion_mode'].includes(action) ? 'd.review_plan IS NULL' : 'TRUE'} AND ${config.condition ?? 'TRUE'}
        RETURNING d.id`,
       values
     );

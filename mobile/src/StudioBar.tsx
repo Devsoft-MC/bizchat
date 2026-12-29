@@ -6,7 +6,7 @@ import { fonts } from './ui';
 import { useTheme } from './theme';
 
 type Tab = 'Home' | 'Plan' | 'Create' | 'Team' | 'More';
-export type StudioTarget = Exclude<Tab, 'Create'> | 'Video' | 'Post' | 'Meeting';
+export type StudioTarget = Exclude<Tab, 'Create'> | 'Video' | 'Post' | 'Story' | 'Meeting';
 
 export default function StudioBar({ active, onChoose, unread, canCreate }: {
   active: Tab; onChoose: (target: StudioTarget) => void; unread: number; canCreate: boolean;
@@ -28,13 +28,11 @@ export default function StudioBar({ active, onChoose, unread, canCreate }: {
     </Pressable>;
   }
   function option(name: 'Post' | 'Video' | 'Meeting' | 'Story', Icon: LucideIcon) {
-    const disabled = name === 'Story';
-    return <Pressable accessibilityRole="button" accessibilityLabel={name} disabled={disabled} accessibilityState={{ disabled }}
-      onPress={() => { setOpen(false); if (name !== 'Story') onChoose(name); }}
-      style={({pressed})=>({ flexDirection:'row', alignItems:'center', gap:16, minHeight:58, opacity: pressed || disabled ? 0.55 : 1 })}>
+    return <Pressable accessibilityRole="button" accessibilityLabel={name}
+      onPress={() => { setOpen(false); onChoose(name); }}
+      style={({pressed})=>({ flexDirection:'row', alignItems:'center', gap:16, minHeight:58, opacity: pressed ? 0.55 : 1 })}>
       <Icon color={theme.text} size={23} />
       <Text style={{ color:theme.text, fontFamily:fonts.medium, fontSize:17, flex:1 }}>{name}</Text>
-      {disabled && <Text style={{ color:theme.text }}>Unavailable</Text>}
     </Pressable>;
   }
   return <View style={{ backgroundColor:theme.surface, borderColor:theme.border, borderTopWidth:1, flexDirection:'row', paddingBottom:bottom }}>

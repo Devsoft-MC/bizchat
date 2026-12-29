@@ -160,8 +160,12 @@ export async function connectWithCode(code, handle) {
   return null;
 }
 
-export async function createContainer({ token, userId, destinationId, mediaType, caption }) {
+export async function createContainer({ token, userId, destinationId, mediaType, caption, story = false }) {
   const url = mediaUrl(destinationId);
+  if (story) {
+    const field = mediaType === 'video/mp4' ? 'video_url' : 'image_url';
+    return readId((await post(`${userId}/media`, token, {media_type:'STORIES', [field]:url})).id);
+  }
   const media = mediaType === 'video/mp4' ? { media_type: 'REELS', video_url: url, share_to_feed: true } : { image_url: url };
   return readId((await post(`${userId}/media`, token, { ...media, caption })).id);
 }

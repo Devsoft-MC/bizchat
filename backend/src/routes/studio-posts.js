@@ -1,3 +1,4 @@
+import { addStoryRoutes } from './studio-stories.js';
 import { reviewPlan } from '../lib/studio-review.js';
 import express from 'express';
 import { z } from 'zod';
@@ -20,7 +21,7 @@ const cursorInput = z.object({
   .refine(({ before, beforeId }) => Boolean(before) === Boolean(beforeId), 'Both pagination fields are required');
 const postVersion = z.string().datetime({ offset: true });
 const removeDraftInput = z.object({ version: postVersion });
-const draftDestination = "status IN ('draft', 'changes_requested') AND scheduled_at IS NULL AND published_at IS NULL AND publish_state IS NULL";
+const draftDestination = "review_plan->>'storyId' IS NULL AND status IN ('draft', 'changes_requested') AND scheduled_at IS NULL AND published_at IS NULL AND publish_state IS NULL";
 const destinationBatch = z.object({
   destinations: z.array(z.object({
     accountId: z.string().uuid().transform((id) => id.toLowerCase()),
@@ -137,6 +138,7 @@ async function saveWithDestinations(db, request, upload) {
 export function addStudioPostRoutes(router, db) {
   const canRead = requireStudioRole('editor', 'approver');
   const canEdit = requireStudioRole('editor');
+  addStoryRoutes(router, db, {canEdit, receiveUpload, mediaType});
   const canReview = requireStudioRole('approver');
   const postId = validate(postParams, 'params');
 
@@ -154,6 +156,7 @@ export function addStudioPostRoutes(router, db) {
          SELECT 1 FROM studio_post_destinations d WHERE d.company_id = studio_posts.company_id
            AND d.post_id = studio_posts.id AND NOT (${draftDestination})
        ) AS draft_destinations_only FROM studio_posts WHERE company_id = $1
+         AND NOT EXISTS (SELECT 1 FROM studio_post_destinations sd WHERE sd.post_id=studio_posts.id AND sd.review_plan->>'storyId' IS NOT NULL)
          AND (NOT destination_mode OR created_by = $4 OR $5::boolean)
          AND NOT ($6::boolean AND destination_mode
            AND EXISTS (SELECT 1 FROM studio_post_destinations d

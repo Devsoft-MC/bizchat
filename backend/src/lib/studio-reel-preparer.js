@@ -56,7 +56,7 @@ export async function prepareNextStudioReel(db, normalize = normalizeStudioReel)
       AND (r.post_id IS NULL OR (r.media IS NULL AND r.error IS NULL AND r.lease_until <= clock_timestamp()))
       AND EXISTS (
         SELECT 1 FROM studio_post_destinations d JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
-        WHERE d.company_id = p.company_id AND d.post_id = p.id AND a.platform = 'instagram' AND d.status IN ('in_review', 'approved')
+        WHERE d.company_id = p.company_id AND d.post_id = p.id AND a.platform = 'instagram' AND d.review_plan->>'storyId' IS NULL AND d.status IN ('in_review', 'approved')
       )
       AND NOT EXISTS (
         SELECT 1 FROM studio_post_destinations d WHERE d.company_id = p.company_id AND d.post_id = p.id AND d.status = 'approved'

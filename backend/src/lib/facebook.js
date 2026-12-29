@@ -104,3 +104,31 @@ export async function publishFacebookPhoto({ token, userId, destinationId, capti
   const permalink = pageId.test(result.id) ? `https://www.facebook.com/photo/?fbid=${result.id}` : `https://www.facebook.com/${id}`;
   return { id, permalink };
 }
+
+export async function publishFacebookStory({token, userId, destinationId, video}) {
+  if (!pageId.test(userId)) throw new FacebookError('Reconnect this Facebook Page.', {definite:true});
+  const send = (edge, fields) => request(userId + '/' + edge, {token, body:new URLSearchParams(fields)});
+  let result;
+  if (video) {
+    const start = await send('video_stories', {upload_phase:'start'});
+    let uploaded = false;
+    try {
+      const url = new URL(start.upload_url);
+      if (!pageId.test(start.video_id) || url.origin !== 'https://rupload.facebook.com') throw Error();
+      const response = await fetch(url, {
+        method:'POST', redirect:'error', signal:AbortSignal.timeout(60000),
+        headers:{Authorization:'OAuth '+token, file_url:mediaUrl(destinationId)},
+      });
+      uploaded = response.ok && (await response.json()).success === true;
+    } catch { /* Do not log the signed URL or Page token. */ }
+    if (!uploaded) throw new FacebookError('Facebook could not upload this Story video.', {definite:true});
+    result = await send('video_stories', {upload_phase:'finish',video_id:start.video_id});
+  } else {
+    const photo = await send('photos', {url:mediaUrl(destinationId),published:'false'});
+    if (!pageId.test(photo.id)) throw new FacebookError('Facebook did not return a photo ID.', {definite:true});
+    result = await send('photo_stories', {photo_id:photo.id});
+  }
+  if (result.success !== true || !postId.test(result.post_id))
+    throw new FacebookError('Check Facebook before retrying. Story publication was not confirmed.');
+  return {id:result.post_id};
+}

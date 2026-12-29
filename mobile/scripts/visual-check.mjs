@@ -65,6 +65,8 @@ try {
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
     const demoTime = (hour) => new Date(Date.UTC(2026, 11, 29, hour)).toISOString();
     if (mockDashboard) {
+      studioAccount.connection_status = 'connected';
+      studioAccount.grants.push({ userId: user.id, role: 'editor' });
       await page.clock.setFixedTime(new Date(demoTime(9)));
       createdMeeting = { id: 'meet', title: 'Marketing meeting', starts_at: demoTime(13), status: 'scheduled', duration_minutes: 30, participants: [] };
     }
@@ -155,6 +157,9 @@ try {
           },
           '/api/studio/post-destinations': { destinations: mockDashboard ? [
             studioDestination,
+            ...[0,1].map(position => ({ ...studioDestination, id:'slide'+position, post_id:'story'+position,
+              status:'in_review', can_approve:true, caption:'Story '+(position+1)+' of 2',
+              review_plan:{ mode:'organic', storyId:'set', position, count:2, scheduledAt:demoTime(12) } })),
             { ...studioDestination, id:'scheduled',post_id:'ig',media_type:'video/mp4',scheduled_at:demoTime(11), auto_publish:true },
             { ...studioDestination, id:'pending',post_id:'fb',platform:'facebook',status:'in_review',can_approve:true,review_plan:{ mode:'organic', scheduledAt:demoTime(15) } },
             { ...studioDestination, id:'older',post_id:'old',status:'published',published_at:demoTime(8),caption:'Published earlier' },
@@ -338,15 +343,34 @@ try {
     await page.getByText('Missed calls today').waitFor();
     await page.getByText('Instagram Reel',{exact:true}).waitFor();
     await page.getByText('Facebook post',{exact:true}).waitFor();
+    await page.getByText('2 Stories · Instagram',{exact:true}).waitFor();
+    await button('Pending approvals, 2').waitFor();
     await page.screenshot({path:'/tmp/bizchat-mobile-today.png'});
     await button('View Plan').click();
     await page.getByText('Marketing meeting').waitFor();
     if (await page.getByText(/Published earlier|Old campaign/).count()) throw new Error('History appeared in Plan');
     await page.screenshot({path:'/tmp/bizchat-mobile-plan.png'});
+    await page.getByRole('tab',{name:'Stories',exact:true}).click();
+    await page.getByText('2 Stories · Instagram',{exact:true}).waitFor();
+    if (await page.getByText(/Marketing meeting|Instagram Reel/).count()) throw Error('Stories filter failed');
+    await button('Create').click();
+    await button('Story').click();
+    await button('Instagram · Studio test').click();
+    const photo = await readFile(new URL('../assets/favicon.png', import.meta.url));
+    await page.locator('input[type=file]').setInputFiles(['first.png','second.png'].map(name=>({name,mimeType:'image/png',buffer:photo})));
+    await button('Individual').click();
+    await page.getByLabel('Story time 1').fill('2026-12-30T10:00');
+    await page.getByLabel('Story time 2').fill('2026-12-30T11:00');
+    await button('Down').click();
+    await page.getByText('1. second.png').waitFor();
+    await page.waitForTimeout(500);
+    await page.screenshot({path:'/tmp/bizchat-mobile-story.png'});
+    await button('Remove').first().click();
+    if (await page.getByLabel('Story time 1').inputValue() !== '2026-12-30T11:00') throw Error('Wrong remaining time');
     await openContent('Ads');
     await page.getByText('Old campaign').waitFor();
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
-    console.log('Today, upcoming posts, meetings and legacy ad passed.');
+    console.log('Today, Plan, Story grouping, filtering, reordering, timing, meetings and legacy ad passed.');
   } else if (mockReview) {
     page.setDefaultTimeout(7000);
     await page.getByRole('button', {name: /Pending approvals/}).waitFor();
