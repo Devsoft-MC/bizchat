@@ -428,7 +428,8 @@ export function decideDestination(token:string, item:StudioPostDestination, acti
 
 export type StudioPostDestination = {
   review_plan?: ReviewPlan | null;
-  ad_delivery?: {state:string;campaign_id?:string;endsAt?:string} | null;
+  has_meta_ad?: boolean;
+  ad_delivery?: {state:string;ad_id?:string;campaign_id?:string;endsAt?:string} | null;
   caption_align?: CaptionAlign;
   id: string;
   post_id: string;
@@ -507,6 +508,17 @@ export type StudioPausedBoost = {
 };
 
 export type StudioMetaAdReview = {
+  campaignId: string;
+  adId: string;
+  checkedAt: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  budgetMinor: number | null;
+  remainingMinor: number | null;
+  currency: string | null;
+  spend: number | null;
+  reach: number | null;
+  impressions: number | null;
   configuredStatus: string | null;
   effectiveStatus: string | null;
   previewUrl: string | null;

@@ -66,7 +66,7 @@ function requireStudio(request) {
 function requireBoostAdmin(request) {
   requireStudio(request);
   if (request.studio.role !== 'company_admin') {
-    throw new AppError(403, 'forbidden', 'Only an organization admin can create or inspect a paused Meta ad.');
+    throw new AppError(403, 'forbidden', 'Only an organization admin can create or inspect a Meta ad.');
   }
 }
 
@@ -109,19 +109,26 @@ export function addStudioPaidPromotionRoutes(router, db) {
     requireBoostAdmin(request);
     const companyId = request.studio.id;
     const { rows: [ad] } = await db.query(
-      `SELECT r.ad_id, r.ad_account_id, c.token_encrypted FROM studio_paid_promotion_runs r
+      `SELECT r.*, a.currency, c.token_encrypted FROM (
+         SELECT company_id, ad_id, ad_account_id, ad_set_id, campaign_id FROM studio_paid_promotion_runs
+         WHERE company_id=$1 AND destination_id=$2 AND ad_id IS NOT NULL
+         UNION ALL
+         SELECT company_id, ad_delivery->>'ad_id', review_plan->>'account',
+                ad_delivery->>'ad_set_id', ad_delivery->>'campaign_id'
+         FROM studio_post_destinations WHERE company_id=$1 AND id=$2 AND ad_delivery->>'ad_id' IS NOT NULL
+       ) r
        JOIN studio_meta_ads_connections c ON c.company_id = r.company_id AND c.status = 'connected'
          AND (c.expires_at IS NULL OR c.expires_at > now())
        JOIN studio_meta_ad_accounts a ON a.company_id = r.company_id AND a.ad_account_id = r.ad_account_id
          AND a.selected AND a.last_seen_at IS NOT NULL
-       WHERE r.company_id = $1 AND r.destination_id = $2 AND r.state = 'created_paused'`,
+       `,
       [companyId, request.params.destinationId]
     );
     if (!ad) throw notFound('No Meta ad is available for this post and connected ad account.');
     try {
-      const review = await readMetaAdReview(decryptToken(ad.token_encrypted, companyId), ad.ad_account_id, ad.ad_id);
+      const review = await readMetaAdReview(decryptToken(ad.token_encrypted, companyId), ad.ad_account_id, ad.ad_id, ad.ad_set_id, ad.campaign_id);
       response.setHeader('Cache-Control', 'no-store');
-      response.json({ review });
+      response.json({ review: { ...review, currency: review.currency ?? ad.currency } });
     } catch (error) {
       if (!(error instanceof MetaAdsError)) throw error;
       throw new AppError(error.expired ? 409 : 502, 'meta_ads_ad_review', error.message);

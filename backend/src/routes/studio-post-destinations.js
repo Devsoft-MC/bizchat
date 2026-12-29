@@ -211,6 +211,8 @@ export function addStudioPostDestinationRoutes(router, db) {
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
       `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url, d.promotion_mode, d.review_plan, d.ad_delivery,
+              EXISTS (SELECT 1 FROM studio_paid_promotion_runs pr
+                      WHERE pr.company_id=d.company_id AND pr.destination_id=d.id AND pr.ad_id IS NOT NULL) AS has_meta_ad,
               d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error, d.publish_next_at,
               (d.publish_container_id IS NOT NULL) AS media_prepared, (d.publish_sent_at IS NOT NULL) AS publish_sent,
               CASE WHEN a.platform = 'instagram' AND p.media_type = 'video/mp4' AND d.review_plan->>'storyId' IS NULL THEN

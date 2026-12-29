@@ -1,18 +1,19 @@
+import MetaDelivery from './MetaDelivery';
 import { StoryReview } from './StudioStories';
 import MobilePlan from './MobilePlan';
 import { needsAttention } from './MobileDashboard';
 import StudioPlan, { organicPlan, budget, planProblem } from './StudioPlan';
 import { decideDestination, type ReviewPlan } from './api';
 import { createElement, useEffect, useState } from 'react';
-import { Alert, FlatList, Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Image, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
 import {
   approveStudioPaidPromotionBrief, downloadStudioDestinationMedia, getStudioPaidAudienceEstimate, getStudioPaidPromotionAccounts, getStudioPaidPromotionBrief, getStudioPostDestinations,
-  createStudioPausedBoost, getStudioInstagramMinimumBudget, getStudioMetaAdReview, getStudioPausedBoost, prepareStudioInstagramAd, revokeStudioPaidPromotionApproval,
+  createStudioPausedBoost, getStudioInstagramMinimumBudget, getStudioPausedBoost, prepareStudioInstagramAd, revokeStudioPaidPromotionApproval,
   getStudioSocialAccounts, loadStudioDestinationMedia, saveStudioPaidPromotionBrief, searchStudioPaidPromotionLocations,
   studioAccountLabel, studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
   type StudioAccountRole, type StudioDestinationAction, type StudioMetaAdsAccount, type StudioMetaAdsLocation, type StudioPaidPromotionApproval,
-  type StudioMetaAdReview, type StudioPausedBoost, type StudioPostDestination, type StudioSocialAccount,
+  type StudioPausedBoost, type StudioPostDestination, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 import StudioCalendar from './StudioCalendar';
@@ -223,7 +224,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   const visible = accountItems.filter((item) => {
     const published = item.status === 'published_manually' || item.status === 'published';
     if (section === 'create') return mobile ? ['draft','changes_requested'].includes(item.status) : !published;
-    if (view === 'Ads') return !!item.ad_delivery || (item.status === 'approved' && item.promotion_mode === 'paid');
+    if (view === 'Ads') return !!item.has_meta_ad || !!item.ad_delivery || (item.status === 'approved' && item.promotion_mode === 'paid');
     if (view === 'Needs attention') return needsAttention(item);
     if (view === 'Needs review') return item.status === 'in_review';
     if (view === 'Ready to publish') return item.status === 'approved' && !item.scheduled_at && (!mobile || item.promotion_mode !== 'paid');
@@ -447,7 +448,6 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   const [paidApproval, setPaidApproval] = useState<StudioPaidPromotionApproval | null>(null);
   const [audienceEstimate, setAudienceEstimate] = useState<{ lower: number; upper: number } | null>();
   const [pausedBoost, setPausedBoost] = useState<StudioPausedBoost | null>(null);
-  const [adReview, setAdReview] = useState<StudioMetaAdReview | null>(null);
   const [testAccountId, setTestAccountId] = useState<string | null>(null);
   const [storyId, setStoryId] = useState('');
   const [pageAccountId, setPageAccountId] = useState('');
@@ -458,9 +458,10 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   const [copied, setCopied] = useState(false);
   const editable = can('editor') && ['draft', 'changes_requested'].includes(item.status);
   const reviewable = can('approver') && item.status === 'in_review';
+  const hasAd = Boolean(item.has_meta_ad || item.ad_delivery?.ad_id || pausedBoost?.ad_id);
   const publishable = item.status === 'approved' && !item.ad_delivery && (can('publisher') || (item.review_plan && can('approver'))) && item.publish_state !== 'processing';
   const organic = item.promotion_mode !== 'paid';
-  const canChoosePromotionMode = !item.review_plan && item.promotion_mode != null && publishable && !item.scheduled_at && !item.published_at && !item.publish_sent;
+  const canChoosePromotionMode = !hasAd && !item.review_plan && item.promotion_mode != null && publishable && !item.scheduled_at && !item.published_at && !item.publish_sent;
   const autoScheduled = item.auto_publish && Boolean(item.scheduled_at);
   const platform = studioPlatformLabels[item.platform];
   const instagramReel = item.platform === 'instagram' && item.media_type === 'video/mp4';
@@ -507,7 +508,6 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
     await run(async () => {
       setAudienceEstimate(undefined);
       setPausedBoost(null);
-      setAdReview(null);
       setTestAccountId(null);
       setStoryId('');
       setPageAccountId(facebookPages.length === 1 ? facebookPages[0].id : '');
@@ -680,7 +680,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   );
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[styles.title, { color: theme.text }]}>{studioAccountLabel(item)} · {item.publish_state === 'failed' ? 'Publishing failed' : labels[item.status]}</Text>
+      <Text style={[styles.title, { color: theme.text }]}>{studioAccountLabel(item)} · {item.publish_state === 'failed' ? 'Publishing failed' : hasAd && item.status==='approved' ? 'Content approved' : labels[item.status]}</Text>
       <Text style={{ color: theme.muted }}>{item.display_name} · {format} · {item.media_name}</Text>
       {editable || reviewable ? <>
         <TextInput accessibilityLabel="Post caption" multiline maxLength={2200} editable={!busy} value={copy} onChangeText={setCopy}
@@ -695,7 +695,9 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
           </Pressable>
         </> : <Text style={{color:theme.muted}}>A company administrator must authorize promotion spending.</Text>)}
       </> : <Text selectable style={{ color: theme.text, textAlign: item.caption_align }}>{item.caption || 'No caption'}</Text>}
-      {item.ad_delivery && <Text selectable style={{color:theme.text}}>
+      {hasAd && (admin ? <MetaDelivery token={token} id={item.id} dates={dateFormat} />
+        : <Text style={{color:theme.muted}}>A company administrator can check delivery in Meta.</Text>)}
+      {item.ad_delivery && (!hasAd || item.ad_delivery.state==='needs_review') && <Text selectable style={{color:theme.text}}>
         {budget(plan)} · {item.ad_delivery.state==='activated'?'Ad activated · Check delivery in Meta':
           item.ad_delivery.state==='needs_review'?'Check Ads Manager before retrying':
           item.ad_delivery.state==='queued' && plan.mode==='both'?'Waiting for organic publication':'Preparing ad'}
@@ -706,7 +708,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
       {preparingReel ? <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>
         {autoScheduled ? 'Studio is preparing the Reel. It will publish once the video is ready and the scheduled time has arrived.' : 'Studio is preparing the video for Instagram.'}
       </Text> : null}
-      {item.reel_preparation === 'ready' && publishable && !autoScheduled ? <Text style={{ color: theme.muted }}>Reel ready to schedule.</Text> : null}
+      {item.reel_preparation === 'ready' && organic && publishable && !autoScheduled ? <Text style={{ color: theme.muted }}>Reel ready to schedule.</Text> : null}
       {item.reel_error && item.reel_error !== item.publish_error && item.status !== 'published'
         ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{item.reel_error}</Text> : null}
       {item.publish_state === 'processing' ? <Text style={{ color: theme.muted }}>{retryTime ? `Next check ${retryTime}`
@@ -722,12 +724,12 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
           {action(!organic ? 'Paid promotion selected' : 'Choose paid promotion', () => apply({ action: 'set_promotion_mode', promotionMode: 'paid' }), busy || !organic || Boolean(form))}
         </View>
       </View> : null}
-      {publishable && !organic ? <Text style={{ color: theme.muted }}>
-        Paid promotion is selected. This campaign brief is for planning only: it is not sent to Meta, no ad is created, and no money is spent.
+      {publishable && !organic && !hasAd ? <Text style={{ color: theme.muted }}>
+        Paid promotion selected. Review the campaign brief to check setup progress.
       </Text> : null}
-      {publishable && !organic ? action('Configure paid campaign brief', () => void openPaidBrief(), busy || Boolean(form)) : null}
-      {publishable && !item.can_auto_publish && item.platform === 'instagram' ? <Text style={{ color: theme.muted }}>Connect Instagram in Social accounts to schedule automatic posting.</Text> : null}
-      {publishable && item.platform === 'facebook' && item.media_type === 'video/mp4' ? <Text style={{ color: theme.muted }}>Facebook automatic posting supports photos. Use Post manually for videos.</Text> : null}
+      {publishable && !organic && !hasAd ? action('Configure paid campaign brief', () => void openPaidBrief(), busy || Boolean(form)) : null}
+      {publishable && organic && !item.can_auto_publish && item.platform === 'instagram' ? <Text style={{ color: theme.muted }}>Connect Instagram in Social accounts to schedule automatic posting.</Text> : null}
+      {publishable && organic && item.platform === 'facebook' && item.media_type === 'video/mp4' ? <Text style={{ color: theme.muted }}>Facebook automatic posting supports photos. Use Post manually for videos.</Text> : null}
       {publishable && autoScheduled ? <Text style={{ color: theme.muted }}>Cancel the automatic schedule before posting manually.</Text> : null}
       {publishable && item.publish_state === 'failed' && item.publish_sent ? <Text style={{ color: theme.muted }}>Check the published posts on {platform} before posting manually.</Text> : null}
       <View style={styles.actions}>
@@ -836,10 +838,10 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
                 </Pressable> : <Text style={{ color: theme.muted }}>An organization admin can approve a saved brief with a verified Meta location, an active ad account and a future start.</Text>}
               </View>
               {admin && pilotPlatform && (pausedBoost || canPrepareBoost) ? <View style={[styles.approval, { borderColor: theme.border }]}>
-                <Text style={[styles.title, { color: theme.text }]}>{instagramReel ? 'Paused Instagram Reels ad' : 'Paused Facebook boost'}</Text>
+                <Text style={[styles.title, { color: theme.text }]}>{instagramReel ? 'Instagram Reels ad setup' : 'Facebook boost setup'}</Text>
                 {pausedBoost ? <>
                   <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
-                    {pausedBoost.state === 'created_paused' ? 'Created in Meta as paused.'
+                    {pausedBoost.state === 'created_paused' ? 'Created in Meta. See delivery above.'
                       : pausedBoost.state === 'processing_video' ? 'Video uploaded. Check when Meta finishes processing it to create the paused ad.'
                       : pausedBoost.state === 'needs_review' ? 'Setup did not finish. Check the Meta ad account before creating another ad.'
                         : 'Setup is in progress or awaiting reconciliation.'}
@@ -848,21 +850,6 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
                   {pausedBoost.campaign_id ? <Text selectable style={{ color: theme.muted }}>Campaign ID {pausedBoost.campaign_id}</Text> : null}
                   {pausedBoost.state === 'processing_video' ? action('Check video and create paused ad', () => prepareInstagramAd(true), busy || !canPrepareBoost)
                     : pausedBoost.state !== 'created_paused' ? action('Refresh setup status', () => void run(refreshPausedBoost, false)) : null}
-                  {pausedBoost.state === 'created_paused' ? <>
-                    {action('Check Meta delivery and preview', () => void run(async () => {
-                      setAdReview(null);
-                      const { review } = await getStudioMetaAdReview(token, item.id);
-                      setAdReview(review);
-                    }, false))}
-                    {adReview ? <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
-                      Meta delivery: {adReview.effectiveStatus?.replaceAll('_', ' ').toLowerCase() ?? 'unknown'}
-                      {adReview.configuredStatus ? ` · Ad setting: ${adReview.configuredStatus.toLowerCase()}` : ''}
-                    </Text> : null}
-                    {adReview?.previewUrl ? action('Open Meta ad preview', () => {
-                      const url = adReview.previewUrl;
-                      if (url) void Linking.openURL(url).catch(() => setMessage('Unable to open the Meta ad preview.'));
-                    }) : adReview ? <Text style={{ color: theme.muted }}>Meta has not provided a preview link yet.</Text> : null}
-                  </> : null}
                 </> : <>
                   {instagramReel ? <>
                     <Text style={{ color: theme.muted }}>Uses the approved MP4 and caption for a 24-hour Instagram Reels Awareness test without a call-to-action button.</Text>

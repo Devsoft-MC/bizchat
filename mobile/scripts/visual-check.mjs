@@ -8,7 +8,8 @@ const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
 const mockReview = process.env.BIZCHAT_VISUAL_REVIEW === '1';
 const mockDashboard = process.env.BIZCHAT_VISUAL_DASHBOARD === '1';
-const mockStudioHome = mockDashboard || mockReview || process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
+const mockDelivery = process.env.BIZCHAT_VISUAL_DELIVERY === '1';
+const mockStudioHome = mockDelivery || mockDashboard || mockReview || process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
 const mockPaidPromotion = Boolean(process.env.BIZCHAT_PAID_PROMOTION_PREVIEW);
 const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1' || mockStudioHome || mockPaidPromotion;
 const mockCompanySwitch = process.env.BIZCHAT_VISUAL_COMPANY_SWITCH === '1';
@@ -64,6 +65,9 @@ try {
     studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
     const demoTime = (hour) => new Date(Date.UTC(2026, 11, 29, hour)).toISOString();
+    let deliveryReads = 0;
+    if (mockDelivery) Object.assign(studioDestination, { promotion_mode:'paid', has_meta_ad:true,
+      media_type:'video/mp4', media_name:'campaign.mp4', reel_preparation:'ready', caption:'Winter Reel' });
     if (mockDashboard) {
       studioAccount.connection_status = 'connected';
       studioAccount.grants.push({ userId: user.id, role: 'editor' });
@@ -113,6 +117,14 @@ try {
         return;
       }
       if ((mockStudio || mockCompanyAdmin) && path.startsWith('/api/studio')) {
+        if (mockDelivery && path.endsWith('/paid-promotion/ad-review')) {
+          if (method !== 'GET') throw Error('Unexpected delivery write');
+          deliveryReads++;
+          if (deliveryReads === 3) return route.fulfill({status:502,json:{error:{message:'Unavailable'}}});
+          return route.fulfill({json:{review:{campaignId:'711', adId:'714', effectiveStatus:'ACTIVE',
+            checkedAt:demoTime(deliveryReads===1?17:22), startsAt:demoTime(4), endsAt:demoTime(21),
+            budgetMinor:10000, remainingMinor:2950, spend:70.50, reach:1800, impressions:2350, currency:'INR'}}});
+        }
         if (mockInstagram && path.endsWith('/instagram/connect')) {
           await route.fulfill({ json: { url: new URL('/instagram-connect?code=mock-code&state=mock-state', webUrl).href } });
           return;
@@ -144,7 +156,7 @@ try {
           return route.fulfill({ json: { id: studioDestination.id } });
         }
         const data = {
-          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: mockReview,
+          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: mockReview || mockDelivery,
             canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
             translationProviders: mockStudio ? { openai: false, mayura: false } : null, translationLanguages: {} },
           '/api/studio/posts': { posts: mockInstagram && !removedStudioDraft ? [studioDraft] : [], hasMore: false },
@@ -337,6 +349,27 @@ try {
     if (!removedStudioDraft) throw new Error('Draft removal did not reach the API');
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Instagram callback, scheduling, cancellation, account removal and draft removal passed.');
+  } else if (mockDelivery) {
+    page.setDefaultTimeout(8000);
+    const button = name => page.getByRole('button',{name,exact:true});
+    await openContent('Ads');
+    await button('Open publication for campaign.mp4').click();
+    await page.getByText('Active',{exact:true}).waitFor();
+    await page.getByText('4h 0m remaining').waitFor();
+    await page.getByText(/70[.,]50/).waitFor();
+    if (await page.getByText(/planning only|Reel ready to schedule|Use organic posting/).count()) throw Error('Old planning controls shown');
+    await page.getByText('Meta ad delivery').evaluate(el=>el.scrollIntoView({block:'start'}));
+    await page.waitForTimeout(400);
+    await page.screenshot({path:'/tmp/nexo-meta-delivery.png'});
+    await button('Refresh delivery').click();
+    await page.getByText('Ended',{exact:true}).waitFor();
+    if (browserErrors.length) throw Error(browserErrors.join('\n'));
+    await button('Refresh delivery').click();
+    await page.getByText(/Live status unavailable/).waitFor();
+    if (await page.getByText(/^(Active|Ended)$/).count()) throw Error('Stale status');
+    if (browserErrors.length === 1 && browserErrors[0].includes('502 (Bad Gateway)')) browserErrors.pop();
+    if (browserErrors.length) throw Error(browserErrors.join('\n'));
+    console.log('Ad delivery, refresh, end time and unavailable state passed.');
   } else if (mockDashboard) {
     page.setDefaultTimeout(6000);
     const button = name => page.getByRole('button',{name,exact:true});

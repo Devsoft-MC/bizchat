@@ -304,11 +304,11 @@ export function createPausedInstagramVideoAd(token, run, { caption, thumbnail },
   }, record);
 }
 
-export async function readMetaAdReview(token, accountId, adId) {
+export async function readMetaAdReview(token, accountId, adId, setId, campaignId) {
   const ad = await request(checkedId(adId), { token, params: {
-    fields: 'id,account_id,effective_status,configured_status,preview_shareable_link',
+    fields: 'id,account_id,adset_id,campaign_id,effective_status,configured_status,preview_shareable_link',
   } });
-  if (ad.id !== adId || ad.account_id !== accountId) throw new MetaAdsError('Meta returned an unexpected ad.');
+  if (ad.id !== adId || ad.account_id !== accountId || ad.adset_id !== setId || ad.campaign_id !== campaignId) throw new MetaAdsError('Meta returned an unexpected ad.');
   let previewUrl = null;
   try {
     const url = new URL(ad.preview_shareable_link);
@@ -320,7 +320,27 @@ export async function readMetaAdReview(token, accountId, adId) {
     // Meta can omit the preview link while it prepares or reviews the ad.
   }
   const status = (value) => typeof value === 'string' && /^[A-Z_]{1,40}$/.test(value) ? value : null;
-  return { configuredStatus: status(ad.configured_status), effectiveStatus: status(ad.effective_status), previewUrl };
+  // Keep the verified ad status available when Meta delays or denies a report.
+  const [group, report] = await Promise.all([
+    request(checkedId(setId), { token, params: {
+      fields: 'id,account_id,start_time,end_time,lifetime_budget,budget_remaining',
+    } }).catch(() => null),
+    request(adId + '/insights', { token, params: {
+      date_preset: 'maximum', fields: 'account_currency,impressions,reach,spend',
+    } }).catch(() => null),
+  ]);
+  const schedule = group?.id === setId && group.account_id === accountId ? group : null;
+  const totals = report?.data?.[0];
+  const number = value => typeof value === 'string' && /^\d{1,16}(\.\d{1,8})?$/.test(value) ? Number(value) : null;
+  const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
+  return {
+    configuredStatus: status(ad.configured_status), effectiveStatus: status(ad.effective_status), previewUrl,
+    adId, campaignId, checkedAt: new Date().toISOString(),
+    startsAt: date(schedule?.start_time), endsAt: date(schedule?.end_time),
+    budgetMinor: number(schedule?.lifetime_budget), remainingMinor: number(schedule?.budget_remaining),
+    currency: /^[A-Z]{3}$/.test(totals?.account_currency) ? totals.account_currency : null,
+    spend: number(totals?.spend), reach: number(totals?.reach), impressions: number(totals?.impressions),
+  };
 }
 
 export async function readMetaCampaignInsights(token, accountId, { period, after }) {

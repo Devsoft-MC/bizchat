@@ -590,6 +590,10 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
         return Response.json({data:[{id:'712',status:'PAUSED',lifetime_budget:'4000',end_time:new Date(Date.parse(campaignStart)+86400000).toISOString()}]});
       case '/v27.0/711/ads':
         return Response.json({data:[{id:'714',status:'PAUSED',adset_id:'712'}]});
+      case '/v27.0/714/insights':
+        assert.equal(url.searchParams.get('date_preset'), 'maximum');
+        assert.equal(options.method ?? 'GET', 'GET');
+        return Response.json({ data: reviewing ? [{ account_currency:'INR', impressions:'350', reach:'280', spend:'11.09' }] : [] });
       case '/v27.0/711':
       case '/v27.0/712':
       case '/v27.0/714':
@@ -600,8 +604,10 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
         }
         assert.equal(options.method ?? 'GET', 'GET');
         assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
-        return Response.json({ id: '714', account_id: '501', configured_status: 'PAUSED',
-          effective_status: 'PENDING_REVIEW', preview_shareable_link: adPreview });
+        if (url.pathname.endsWith('/712')) return Response.json({ id:'712', account_id:'501',
+          lifetime_budget:'4000', budget_remaining:'2891', start_time:campaignStart, end_time:campaignEnd });
+        return Response.json({ id: '714', account_id: '501', adset_id:'712', campaign_id:'711', configured_status: 'PAUSED',
+          effective_status: reviewing ? 'ACTIVE' : 'PENDING_REVIEW', preview_shareable_link: adPreview });
       case '/v27.0/301_303':
         assert.equal(options.method ?? 'GET', 'GET');
         return Response.json({ id: '301_303', is_published: true });
@@ -813,13 +819,16 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal(uploads, 1);
   const adReviewPath = `${instagramPath}/paid-promotion/ad-review`;
   await api(outsider, 'get', adReviewPath).expect(404);
-  await api(admin, 'get', adReviewPath).expect(200, {
-    review: { configuredStatus: 'PAUSED', effectiveStatus: 'PENDING_REVIEW', previewUrl: adPreview },
-  });
+  const {body:{review}} = await api(admin, 'get', adReviewPath).expect(200);
+  assert.equal(review.previewUrl, adPreview);
+  assert.equal(review.effectiveStatus, 'PENDING_REVIEW');
+  assert.equal(review.configuredStatus, 'PAUSED');
+  assert.equal(review.spend, null);
+  assert.equal(review.endsAt, new Date(campaignEnd).toISOString());
+  assert.equal(review.remainingMinor, 2891);
+  assert.ok((await api(admin,'get','/post-destinations')).body.destinations.some(d=>d.has_meta_ad));
   adPreview = 'https://www.facebook.com.example.com/ad-preview-test';
-  await api(admin, 'get', adReviewPath).expect(200, {
-    review: { configuredStatus: 'PAUSED', effectiveStatus: 'PENDING_REVIEW', previewUrl: null },
-  });
+  assert.equal((await api(admin, 'get', adReviewPath).expect(200)).body.review.previewUrl, null);
   reviewing = true;
   const { deliverNextAd } = await import('../src/lib/studio-ad-delivery.js');
   const {body:options}=await api(admin,'post','/post-destinations/promotion-options')
@@ -845,6 +854,11 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   const {rows:[paidResult]}=await db.query('SELECT auto_publish,ad_delivery FROM studio_post_destinations WHERE id=$1',[paidId]);
   assert.equal(paidResult.auto_publish,false);
   assert.equal(paidResult.ad_delivery.state,'activated');
+  for (const path of [adReviewPath, '/post-destinations/'+paidId+'/paid-promotion/ad-review']) {
+    const {body:{review: live}} = await api(admin,'get',path).expect(200);
+    assert.deepEqual([live.effectiveStatus,live.spend,live.currency,live.impressions,live.reach],['ACTIVE',11.09,'INR',350,280]);
+  }
+  assert.deepEqual(activationOrder,['714','712','711']);
 
   for (const [actor,role] of [[editor,'editor'],[reviewer,'approver']]) {
     await api(admin,'put',`/social-accounts/${second.id}/members/${actor.id}`).send({role,granted:true}).expect(200);
