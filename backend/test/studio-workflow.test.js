@@ -593,7 +593,10 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
       case '/v27.0/714/insights':
         assert.equal(url.searchParams.get('date_preset'), 'maximum');
         assert.equal(options.method ?? 'GET', 'GET');
-        return Response.json({ data: reviewing ? [{ account_currency:'INR', impressions:'350', reach:'280', spend:'11.09' }] : [] });
+        if (url.searchParams.has('time_increment')) return Response.json({data:[{date_start:'2026-12-29',impressions:'350',reach:'280'}]});
+        if (url.searchParams.has('breakdowns')) return Response.json({data:[{region:'Kerala',impressions:'120',reach:'bad'}],paging:{next:'private'}});
+        return Response.json({ data: reviewing ? [{ account_currency:'INR', impressions:'350', reach:'280', spend:'11.09',
+          clicks:'0',actions:[{action_type:'post_reaction',value:'3'}] }] : [] });
       case '/v27.0/711':
       case '/v27.0/712':
       case '/v27.0/714':
@@ -829,6 +832,14 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.ok((await api(admin,'get','/post-destinations')).body.destinations.some(d=>d.has_meta_ad));
   adPreview = 'https://www.facebook.com.example.com/ad-preview-test';
   assert.equal((await api(admin, 'get', adReviewPath).expect(200)).body.review.previewUrl, null);
+  await api(outsider,'get',adReviewPath+'?dimension=age').expect(404);
+  await api(admin,'get',adReviewPath+'?dimension=other').expect(400);
+  await api(admin,'get',adReviewPath+'?dimension=region').expect(200,{report:{
+    dimension:'region',rows:[{label:'Kerala',impressions:120,reach:null}],partial:true,
+  }});
+  await api(admin,'get',adReviewPath+'?dimension=daily').expect(200,{report:{
+    dimension:'daily',rows:[{label:'2026-12-29',impressions:350,reach:280}],partial:false,
+  }});
   reviewing = true;
   const { deliverNextAd } = await import('../src/lib/studio-ad-delivery.js');
   const {body:options}=await api(admin,'post','/post-destinations/promotion-options')
@@ -856,6 +867,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   assert.equal(paidResult.ad_delivery.state,'activated');
   for (const path of [adReviewPath, '/post-destinations/'+paidId+'/paid-promotion/ad-review']) {
     const {body:{review: live}} = await api(admin,'get',path).expect(200);
+    assert.deepEqual([live.clicks,live.reactions,live.comments],[0,3,null]);
     assert.deepEqual([live.effectiveStatus,live.spend,live.currency,live.impressions,live.reach],['ACTIVE',11.09,'INR',350,280]);
   }
   assert.deepEqual(activationOrder,['714','712','711']);

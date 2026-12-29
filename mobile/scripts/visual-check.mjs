@@ -65,6 +65,7 @@ try {
     studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
     const demoTime = (hour) => new Date(Date.UTC(2026, 11, 29, hour)).toISOString();
+    if (mockDelivery) await page.clock.install();
     let deliveryReads = 0;
     if (mockDelivery) Object.assign(studioDestination, { promotion_mode:'paid', has_meta_ad:true,
       media_type:'video/mp4', media_name:'campaign.mp4', reel_preparation:'ready', caption:'Winter Reel' });
@@ -119,11 +120,20 @@ try {
       if ((mockStudio || mockCompanyAdmin) && path.startsWith('/api/studio')) {
         if (mockDelivery && path.endsWith('/paid-promotion/ad-review')) {
           if (method !== 'GET') throw Error('Unexpected delivery write');
+          const dimension = new URL(route.request().url()).searchParams.get('dimension');
+          if (dimension) {
+            const labels = {daily:['2026-12-28','2026-12-29'],age:['18–24','25–34'],gender:['Female','Male'],region:['Kerala','Tamil Nadu']};
+            return route.fulfill({json:{report:{dimension,partial:false,rows:labels[dimension].map((label,i)=>({
+              label,reach:i?1200:750, impressions:i?1500:850
+            }))}}});
+          }
+          if (path.includes('/second-ad/')) return route.fulfill({json:{review:{campaignId:'761',adId:'764',effectiveStatus:'PAUSED',
+            checkedAt:demoTime(17),budgetMinor:10000,remainingMinor:10000,spend:0,reach:0,impressions:0,clicks:0,currency:'INR'}}});
           deliveryReads++;
           if (deliveryReads === 3) return route.fulfill({status:502,json:{error:{message:'Unavailable'}}});
           return route.fulfill({json:{review:{campaignId:'711', adId:'714', effectiveStatus:'ACTIVE',
             checkedAt:demoTime(deliveryReads===1?17:22), startsAt:demoTime(4), endsAt:demoTime(21),
-            budgetMinor:10000, remainingMinor:2950, spend:70.50, reach:1800, impressions:2350, currency:'INR'}}});
+            clicks:47, reactions:53, shares:5, videoViews:870, budgetMinor:10000, remainingMinor:2950, spend:70.50, reach:1800, impressions:2350, currency:'INR'}}});
         }
         if (mockInstagram && path.endsWith('/instagram/connect')) {
           await route.fulfill({ json: { url: new URL('/instagram-connect?code=mock-code&state=mock-state', webUrl).href } });
@@ -176,7 +186,7 @@ try {
             { ...studioDestination, id:'pending',post_id:'fb',platform:'facebook',status:'in_review',can_approve:true,review_plan:{ mode:'organic', scheduledAt:demoTime(15) } },
             { ...studioDestination, id:'older',post_id:'old',status:'published',published_at:demoTime(8),caption:'Published earlier' },
             { ...studioDestination, id:'paid',post_id:'ad',promotion_mode:'paid',caption:'Old campaign' },
-          ] : [studioDestination] },
+          ] : mockDelivery ? [studioDestination,{...studioDestination,id:'second-ad',platform:'facebook',media_name:'second.mp4'}] : [studioDestination] },
           '/api/studio/post-destinations/test-destination/paid-promotion': { brief: null, approval: null },
           '/api/studio/post-destinations/test-destination/paid-promotion/accounts': { accounts: [] },
         };
@@ -281,7 +291,7 @@ try {
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
   const mobileStudio = page.viewportSize().width < 900;
   const openContent = async (name) => {
-    for (const label of ['More', 'My Content', name]) await page.getByRole('button', { name: label, exact: true }).click();
+    for (const label of ['My Content', name]) await page.getByRole('button', { name: label, exact: true }).click();
   };
   if (mockInstagram) {
     const button = (name) => page.getByRole('button', { name, exact: true });
@@ -352,24 +362,52 @@ try {
   } else if (mockDelivery) {
     page.setDefaultTimeout(8000);
     const button = name => page.getByRole('button',{name,exact:true});
-    await openContent('Ads');
+    await button('My Content').click();
+    await page.getByRole('heading',{name:'My Content',exact:true}).waitFor();
+    if (mobileStudio) {
+      const tabs = ['Home','Plan','Create','My Content','Team','More'];
+      for (const name of tabs) {
+        const bounds = await button(name).boundingBox();
+        if (!bounds || bounds.width < 44 || bounds.x < -1 || bounds.x + bounds.width > page.viewportSize().width+1) throw Error(name+' tab does not fit');
+      }
+      await page.screenshot({path:'/tmp/nexo-my-content.png'});
+    }
+    await button('Ads').last().click();
     await button('Open publication for campaign.mp4').click();
     await page.getByText('Active',{exact:true}).waitFor();
-    await page.getByText('4h 0m remaining').waitFor();
+    await page.getByText(/(4h 0m 0s|3h 59m \d+s) remaining/).waitFor();
+    for (const number of ['1.31','2.00%','71%']) await page.getByText(number,{exact:true}).waitFor();
+    await page.getByText(/30[.,]00/).waitFor();
     await page.getByText(/70[.,]50/).waitFor();
     if (await page.getByText(/planning only|Reel ready to schedule|Use organic posting/).count()) throw Error('Old planning controls shown');
-    await page.getByText('Meta ad delivery').evaluate(el=>el.scrollIntoView({block:'start'}));
+    await page.getByText('Ad performance').waitFor();
+    if (mobileStudio && await button('My Content').getAttribute('aria-current') !== 'page') throw Error('Content tab inactive');
     await page.waitForTimeout(400);
     await page.screenshot({path:'/tmp/nexo-meta-delivery.png'});
-    await button('Refresh delivery').click();
+    await page.clock.fastForward(61000);
     await page.getByText('Ended',{exact:true}).waitFor();
+    await page.clock.fastForward(61000);
+    await page.getByText('Ended',{exact:true}).waitFor();
+    await button('Detailed insights').click();
+    await page.getByText('2026-12-29',{exact:true}).waitFor();
+    for (const [name,example] of [['Age','18–24'],['Gender','Female'],['Region','Kerala']]) {
+      await page.getByRole('tab',{name,exact:true}).click();
+      await page.getByText(example,{exact:true}).waitFor();
+    }
+    await page.getByText('Detailed insights',{exact:true}).evaluate(el=>el.scrollIntoView({block:'start'}));
+    await page.waitForTimeout(300);
+    await page.screenshot({path:'/tmp/nexo-ad-insights.png'});
     if (browserErrors.length) throw Error(browserErrors.join('\n'));
-    await button('Refresh delivery').click();
+    await button('Refresh performance').click();
     await page.getByText(/Live status unavailable/).waitFor();
     if (await page.getByText(/^(Active|Ended)$/).count()) throw Error('Stale status');
     if (browserErrors.length === 1 && browserErrors[0].includes('502 (Bad Gateway)')) browserErrors.pop();
     if (browserErrors.length) throw Error(browserErrors.join('\n'));
-    console.log('Ad delivery, refresh, end time and unavailable state passed.');
+    await button('‹ Back to Ads').click();
+    await button('Open publication for second.mp4').click();
+    await page.getByText('Paused',{exact:true}).waitFor();
+    if (/NaN|Infinity/.test(await page.locator('body').innerText())) throw Error('Invalid zero denominator');
+    console.log('Per-ad selection, metrics, breakdowns, automatic refresh, completion and unavailable state passed.');
   } else if (mockDashboard) {
     page.setDefaultTimeout(6000);
     const button = name => page.getByRole('button',{name,exact:true});
@@ -434,6 +472,13 @@ try {
       await button('Team').click();
       await page.getByRole('tab',{name:'Chats',exact:true}).waitFor();
       await page.screenshot({path:'/tmp/bizchat-mobile-team.png'});
+      await button('My Content').click();
+      await button('Drafts').click();
+      await button('‹ My Content').click();
+      await button('More').click();
+      await button('My Content').click();
+      await button('Review').waitFor();
+      await button('Team').click();
       for (const name of ['Groups','Calls','Chats']) await page.getByRole('tab',{name,exact:true}).click();
       await button('Create').click();
       await button('Meeting').click();

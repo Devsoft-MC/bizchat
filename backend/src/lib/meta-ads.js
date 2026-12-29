@@ -304,11 +304,35 @@ export function createPausedInstagramVideoAd(token, run, { caption, thumbnail },
   }, record);
 }
 
-export async function readMetaAdReview(token, accountId, adId, setId, campaignId) {
+async function verifiedAd(token, accountId, adId, setId, campaignId) {
   const ad = await request(checkedId(adId), { token, params: {
     fields: 'id,account_id,adset_id,campaign_id,effective_status,configured_status,preview_shareable_link',
   } });
   if (ad.id !== adId || ad.account_id !== accountId || ad.adset_id !== setId || ad.campaign_id !== campaignId) throw new MetaAdsError('Meta returned an unexpected ad.');
+  return ad;
+}
+
+const reportNumber = value => typeof value === 'string' && /^\d{1,16}(\.\d{1,8})?$/.test(value) ? Number(value) : null;
+
+export async function readAdBreakdown(token, accountId, adId, setId, campaignId, dimension) {
+  await verifiedAd(token, accountId, adId, setId, campaignId);
+  const daily = dimension === 'daily';
+  const { data, paging } = await request(adId + '/insights', { token, params: {
+    date_preset: 'maximum', fields: 'date_start,reach,impressions', limit: '100',
+    ...(daily ? { time_increment: '1' } : { breakdowns: dimension }),
+  } });
+  if (!Array.isArray(data)) throw new MetaAdsError('Meta returned an invalid breakdown.');
+  const rows = data.flatMap(row => {
+    const label = daily ? row?.date_start : row?.[dimension];
+    if (typeof label !== 'string' || !label.trim()) return [];
+    return [{ label: label.slice(0, 100), reach: reportNumber(row.reach), impressions: reportNumber(row.impressions) }];
+  });
+  rows.sort((a,b) => daily ? a.label.localeCompare(b.label) : (b.impressions ?? 0) - (a.impressions ?? 0));
+  return { dimension, rows, partial: Boolean(paging?.next) };
+}
+
+export async function readMetaAdReview(token, accountId, adId, setId, campaignId) {
+  const ad = await verifiedAd(token, accountId, adId, setId, campaignId);
   let previewUrl = null;
   try {
     const url = new URL(ad.preview_shareable_link);
@@ -326,20 +350,23 @@ export async function readMetaAdReview(token, accountId, adId, setId, campaignId
       fields: 'id,account_id,start_time,end_time,lifetime_budget,budget_remaining',
     } }).catch(() => null),
     request(adId + '/insights', { token, params: {
-      date_preset: 'maximum', fields: 'account_currency,impressions,reach,spend',
+      date_preset: 'maximum', fields: 'account_currency,impressions,reach,spend,clicks,actions',
     } }).catch(() => null),
   ]);
   const schedule = group?.id === setId && group.account_id === accountId ? group : null;
   const totals = report?.data?.[0];
-  const number = value => typeof value === 'string' && /^\d{1,16}(\.\d{1,8})?$/.test(value) ? Number(value) : null;
+  const actions = Array.isArray(totals?.actions) ? totals.actions : [];
+  const action = name => reportNumber(actions.find(entry => entry?.action_type === name)?.value);
   const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
   return {
     configuredStatus: status(ad.configured_status), effectiveStatus: status(ad.effective_status), previewUrl,
     adId, campaignId, checkedAt: new Date().toISOString(),
     startsAt: date(schedule?.start_time), endsAt: date(schedule?.end_time),
-    budgetMinor: number(schedule?.lifetime_budget), remainingMinor: number(schedule?.budget_remaining),
+    budgetMinor: reportNumber(schedule?.lifetime_budget), remainingMinor: reportNumber(schedule?.budget_remaining),
     currency: /^[A-Z]{3}$/.test(totals?.account_currency) ? totals.account_currency : null,
-    spend: number(totals?.spend), reach: number(totals?.reach), impressions: number(totals?.impressions),
+    clicks: reportNumber(totals?.clicks), reactions: action('post_reaction'), comments: action('comment'),
+    shares: action('post'), videoViews: action('video_view'),
+    spend: reportNumber(totals?.spend), reach: reportNumber(totals?.reach), impressions: reportNumber(totals?.impressions),
   };
 }
 

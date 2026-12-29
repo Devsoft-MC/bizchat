@@ -1,10 +1,10 @@
 import { StoryComposer } from './StudioStories';
 import MobileDashboard from './MobileDashboard';
-import StudioBar from './StudioBar';
+import StudioBar, { workspaceTabs } from './StudioBar';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Bell, Building2, CalendarClock, CalendarDays, ChevronsUpDown, ClipboardCheck, FileText, History, House, LogOut, Menu, MessageSquare, Phone, Plus, Send, Settings, Share2, ShieldCheck, SquarePen, UserCog, UserPlus, Users, UsersRound, Video, type LucideIcon } from 'lucide-react-native';
+import { Bell, Building2, CalendarClock, CalendarDays, ChevronsUpDown, ClipboardCheck, FileText, FolderOpen, History, House, LogOut, Menu, MessageSquare, Phone, Plus, Send, Settings, Share2, ShieldCheck, SquarePen, UserCog, UserPlus, Users, UsersRound, Video, type LucideIcon } from 'lucide-react-native';
 import { getStudioAccess, getStudioMembers, previewStudioTranslation, setStudioRole, type StudioMember, type StudioRole, type StudioTranslationProvider, type StudioTranslationResult } from './api';
 import { useTheme } from './theme';
 import StudioPosts, { type StudioMediaKind } from './StudioPosts';
@@ -73,12 +73,14 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
     return () => { active = false; };
   }, [token, refresh]);
 
+  const contentDetail = section === 'publish' || section === 'review' || (section === 'create' && !startNew);
+  const inContent = section === 'content' || contentDetail;
   const landing: WorkspaceSection = access?.canAccessWorkspace ? 'home' : 'admin';
   useEffect(() => {
     if (Platform.OS !== 'android' || section === landing) return undefined;
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { navigate(landing); return true; });
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { navigate(contentDetail && !wide ? 'content' : landing); return true; });
     return () => subscription.remove();
-  }, [section, landing]);
+  }, [section, landing, contentDetail, wide]);
 
   async function updateMember(member: StudioMember, role: StudioRole, grant: boolean) {
     setSaving(true);
@@ -123,7 +125,7 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
       ...(access?.canReview ? [go('Content review', ClipboardCheck, 'review')] : []),
     ] }] : []),
     { title: 'Publish', items: [
-      publish('Ready to publish', Send, 'Ready to publish'), publish('Scheduled posts', CalendarClock, 'Scheduled'), publish('Publishing history', History, 'Publication history'),
+      publish('Ready to publish', Send, 'Ready to publish'), publish('Scheduled posts', CalendarClock, 'Scheduled'), publish('Ads', Send, 'Ads'), publish('Publishing history', History, 'Publication history'),
       ...(!isAdmin ? [go('Social accounts', Share2, 'accounts')] : []),
     ] },
   ] : [];
@@ -193,7 +195,8 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
         <View style={[styles.sidebar, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <View style={[styles.brand, { borderColor: theme.border }]}><Logo size={32} /><Text style={[styles.brandName, { color: theme.text }]}>NexoChat</Text></View>
           <ScrollView key="studio-sidebar" contentContainerStyle={styles.sidebarContent}>
-            {workspace ? navButton(go('Home', House, 'home')) : null}
+            {workspace && navButton(go('Home', House, 'home'))}
+            {workspace && navButton(go('My Content', FolderOpen, 'content'))}
             {access ? navGroups([...contentGroups, teamGroup, ...adminGroups]) : null}
           </ScrollView>
           <View style={[styles.sidebarFooter, { borderColor: theme.border }]}>{accountItems.map((item) => navButton(item))}</View>
@@ -212,10 +215,10 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
           style={[styles.avatar, { backgroundColor: theme.accent }]}><Text style={[styles.avatarText, { color: theme.onAccent }]}>{initialsOf(fullName)}</Text></Pressable> : null}
       </View>
       <ScrollView key="studio-main" ref={scroll} style={styles.main} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, wide && styles.wideContent]}>
-        {!wide && workspace && ['publish', 'review', 'content', 'admin'].includes(section) && (
+        {!wide && workspace && (contentDetail || section === 'admin') && (
           <Pressable accessibilityRole="button" style={{alignSelf:'flex-start',paddingVertical:10}}
-            onPress={()=>navigate(section === 'publish' || section === 'review' ? 'content' : 'more')}>
-            <Text style={{color:theme.accent}}>{section === 'publish' || section === 'review' ? '‹ My Content' : '‹ More'}</Text>
+            onPress={()=>navigate(contentDetail ? 'content' : 'more')}>
+            <Text style={{color:theme.accent}}>{contentDetail ? '‹ My Content' : '‹ More'}</Text>
           </Pressable>
         )}
         {section !== 'home' && section !== 'users' && (wide || section !== 'publish') ? <View style={styles.headingRow}>
@@ -249,7 +252,7 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
         ) : null}
         {isAdmin && section === 'users' ? renderUsers() : null}
         {isAdmin && section === 'departments' ? renderDepartments() : null}
-        {!wide && workspace && section === 'content' && <View style={card}>
+        {workspace && section === 'content' && <View style={card}>
           {canEdit && navButton(go('Drafts', FileText, 'create'))}
           {(access?.canReview || canEdit) && navButton(go('Review', ClipboardCheck, 'review'))}
           {navButton(publish('Approved', Send, 'Ready to publish'))}
@@ -264,7 +267,6 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
               <View style={styles.flex}><Text style={{fontFamily:fonts.semibold, color:theme.text}}>{fullName}</Text>
                 <Text style={{color:theme.muted}}>{roleLabel} · {workspaceName}</Text></View>
             </View>
-            {navButton(go('My Content', FileText, 'content'))}
             {isAdmin ? navButton(go('Administration', ShieldCheck, 'admin')) : navButton(go('Social accounts', Share2, 'accounts'))}
             {accountItems.map(item => navButton(item))}
           </View>
@@ -318,12 +320,12 @@ export default function StudioScreen({ token, user, initialSection = 'home', ini
       </View>
       </View>
       {!wide && workspace ? (
-        <StudioBar active={section === 'home' ? 'Home' : section === 'plan' ? 'Plan' : section === 'story' || section === 'create' && startNew ? 'Create' : 'More'}
+        <StudioBar active={section === 'home' ? 'Home' : section === 'plan' ? 'Plan' : inContent ? 'My Content' : section === 'story' || section === 'create' ? 'Create' : 'More'}
           unread={unread} canCreate={canCreateHere} onChoose={item => {
             if (item === 'Team' || item === 'Meeting') onTeam(item === 'Team' ? 'chats' : 'schedule');
             else if (item === 'Story') navigate('story');
             else if (item === 'Video' || item === 'Post') navigate('create', item === 'Video' ? 'video' : 'image');
-            else navigate(item === 'Home' ? 'home' : item === 'Plan' ? 'plan' : 'more');
+            else navigate(workspaceTabs[item]);
           }}/>
       ) : !wide ? (
         <View style={[styles.bottomNav, { backgroundColor: theme.surface, borderColor: theme.border, paddingBottom: Math.max(insets.bottom, 4) }]}>

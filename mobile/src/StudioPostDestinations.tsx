@@ -31,7 +31,7 @@ const workspaceViews = {
   create: ['All versions'],
   review: ['Needs review'],
   plan: ['Content calendar'],
-  publish: ['Ready to publish', 'Scheduled', 'Publication history'],
+  publish: ['Ready to publish', 'Scheduled', 'Ads', 'Publication history'],
 } as const satisfies Record<string, readonly DestinationView[]>;
 
 function localInput(date: Date) {
@@ -235,7 +235,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   if (view === 'Scheduled') visible.sort((a, b) => Date.parse(a.scheduled_at!) - Date.parse(b.scheduled_at!));
   if (view === 'Publication history') visible.sort((a, b) => Date.parse(b.published_at!) - Date.parse(a.published_at!));
 
-  const groupId = (item: StudioPostDestination) => item.review_plan?.storyId ?? item.post_id;
+  const groupId = (item: StudioPostDestination) => view === 'Ads' ? item.id : item.review_plan?.storyId ?? item.post_id;
   const firstStory = (item: StudioPostDestination, index: number, list: StudioPostDestination[]) =>
     !item.review_plan?.storyId || list.findIndex(other => groupId(other) === groupId(item)) === index;
   const grouped = section === 'review' || section === 'publish';
@@ -267,7 +267,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   const calendarItem = accountItems.find(({ id, status, scheduled_at }) =>
     id === calendarDestination && (mobile || status === 'published_manually' || status === 'published' || (status === 'approved' && scheduled_at)));
   const detail = accountItems.filter(item => groupId(item) === openPost);
-  const detailItems = mobile && grouped ? visible.filter(item => groupId(item) === openPost) : section === 'review' ? detail.filter(({ status }) => status !== 'draft')
+  const detailItems = (mobile || view === 'Ads') && grouped ? visible.filter(item => groupId(item) === openPost) : section === 'review' ? detail.filter(({ status }) => status !== 'draft')
     : detail.filter(({ status }) => status === 'approved' || status === 'published_manually' || status === 'published');
   const batchItems = detailItems.filter(item => !item.review_plan?.storyId).filter((item) => section === 'review'
     ? item.status === 'in_review' && can(item, 'approver')
@@ -290,6 +290,21 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
         onPost={setCalendarDestination} onMeetings={onMeetings} reload={reload}/>
     </>}
   </View>;
+  const selectedAd = view === 'Ads' && detailItems[0];
+  if (selectedAd && admin && (selectedAd.has_meta_ad || selectedAd.ad_delivery?.ad_id)) {
+    return <View style={styles.section}>
+      <Pressable accessibilityRole="button" onPress={()=>setOpenPost('')} style={{minHeight:40,justifyContent:'center'}}>
+        <Text style={{color:theme.accent}}>‹ Back to Ads</Text>
+      </Pressable>
+      <View style={[styles.card, {backgroundColor:theme.surface,borderColor:theme.border}]}>
+        <Text style={[styles.title,{color:theme.text}]}>{studioAccountLabel(selectedAd)}</Text>
+        <Text selectable numberOfLines={2} style={{color:theme.muted}}>{selectedAd.media_name}</Text>
+        {selectedAd.ad_delivery?.state==='needs_review' && <Text style={{color:theme.text}}>Check Ads Manager before retrying.</Text>}
+        <MetaDelivery key={selectedAd.id} token={token} id={selectedAd.id} dates={dateFormat}/>
+        {Platform.OS==='web' && <ReviewMedia key={'media'+selectedAd.id} token={token} item={selectedAd} collapsed/>}
+      </View>
+    </View>;
+  }
   const mobileTitle = view === 'Ready to publish' ? 'Approved' : view === 'Publication history' ? 'Published' : view;
   return (
     <View nativeID="studio-destination-versions" style={styles.section}>
@@ -340,6 +355,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
         <Pressable key={postId} accessibilityRole="button" accessibilityLabel={`Open ${section === 'review' ? 'review' : 'publication'} for ${group[0].media_name}`}
           onPress={() => setOpenPost(postId)} style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text numberOfLines={2} style={[styles.title, { color: theme.text }]}>{group[0].review_plan?.storyId ? 'Story set · ' + group[0].review_plan.count + ' items' : group[0].source_caption || group[0].caption || group[0].media_name}</Text>
+          {view === 'Ads' && group[0].caption && <Text numberOfLines={1} style={{color:theme.muted}}>{group[0].media_name}</Text>}
           <Text style={{ color: theme.muted }}>{[...new Set(group.map(studioAccountLabel))].join(' · ')}</Text>
         </Pressable>
       )) : null}
@@ -363,9 +379,9 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   );
 }
 
-function ReviewMedia({ token, item }: { token: string; item: StudioPostDestination }) {
+function ReviewMedia({ token, item, collapsed=false }: { token: string; item: StudioPostDestination; collapsed?:boolean }) {
   const { theme } = useTheme();
-  const [opened, setOpened] = useState(true);
+  const [opened, setOpened] = useState(!collapsed);
   const [result, setResult] = useState<{ url?: string; error?: string }>({});
   useEffect(() => {
     if (!opened) return;
@@ -383,7 +399,7 @@ function ReviewMedia({ token, item }: { token: string; item: StudioPostDestinati
   return <View style={styles.section}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: opened }} onPress={() => { setResult({}); setOpened(!opened); }}
       style={[styles.button, { borderColor: theme.border }]}>
-      <Text style={{ color: theme.accent }}>{opened ? 'Hide shared preview' : 'Preview shared media'}</Text>
+      <Text style={{ color: theme.accent }}>{collapsed ? (opened ? 'Hide original media' : 'Preview original media') : opened ? 'Hide shared preview' : 'Preview shared media'}</Text>
     </Pressable>
     {opened && result.url ? item.media_type === 'video/mp4'
       ? createElement('video', { src: result.url, controls: true, playsInline: true, 'aria-label': item.media_name, style: { width: '100%', maxHeight: 340 } })

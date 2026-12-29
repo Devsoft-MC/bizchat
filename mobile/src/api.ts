@@ -507,7 +507,23 @@ export type StudioPausedBoost = {
   ad_id: string | null;
 };
 
+export type AdDimension = 'daily' | 'age' | 'gender' | 'region';
+export type AdReport = {
+  dimension: AdDimension;
+  partial: boolean;
+  rows: {label: string; reach: number | null; impressions: number | null}[];
+};
+export function getAdReport(token: string, destinationId: string, dimension: AdDimension) {
+  return apiRequest<{ report: AdReport }>(
+    `/studio/post-destinations/${destinationId}/paid-promotion/ad-review?dimension=${dimension}`, {}, token);
+}
+
 export type StudioMetaAdReview = {
+  clicks: number | null;
+  reactions: number | null;
+  comments: number | null;
+  shares: number | null;
+  videoViews: number | null;
   campaignId: string;
   adId: string;
   checkedAt: string;

@@ -74,7 +74,7 @@ import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
 import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
 import { PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans/700Bold';
 import { useFonts } from 'expo-font';
-import StudioBar, { type StudioTarget } from './src/StudioBar';
+import StudioBar, { workspaceTabs, type StudioTarget } from './src/StudioBar';
 import StudioScreen, { type WorkspaceSection } from './src/StudioScreen';
 import PlatformConsole from './src/PlatformConsole';
 import LoginScreen from './src/LoginScreen';
@@ -572,7 +572,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
           if (target === 'Meeting' || target === 'Team') openTeam(target === 'Meeting' ? 'schedule' : 'chats');
           else if (target === 'Story') openWorkspace('story');
           else if (target === 'Post' || target === 'Video') openWorkspace('create', target === 'Video' ? 'video' : 'image');
-          else openWorkspace(target === 'More' ? 'more' : target === 'Home' ? 'home' : 'plan');
+          else openWorkspace(workspaceTabs[target]);
         } : undefined} onUnread={setUnread} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled}
         onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onBack={goHome} backLabel={hasStudio ? 'Home' : 'Admin'}
         onManageUsers={isSuperAdmin || isCompanyAdmin ? showUsers : undefined} onLogout={onLogout} />

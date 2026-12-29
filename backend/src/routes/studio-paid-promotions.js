@@ -3,7 +3,7 @@ import { env } from '../config/env.js';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { decryptToken } from '../lib/instagram.js';
-import { createPausedFacebookBoost, estimateMetaAdsAudience, MetaAdsError, readMetaAdReview, searchMetaAdsLocations, verifyMetaFacebookBoost } from '../lib/meta-ads.js';
+import { createPausedFacebookBoost, estimateMetaAdsAudience, MetaAdsError, readAdBreakdown, readMetaAdReview, searchMetaAdsLocations, verifyMetaFacebookBoost } from '../lib/meta-ads.js';
 import { validate } from '../middleware/validate.js';
 import { addStudioInstagramPaidRoutes } from './studio-instagram-paid.js';
 
@@ -107,6 +107,8 @@ export function addStudioPaidPromotionRoutes(router, db) {
 
   router.get('/post-destinations/:destinationId/paid-promotion/ad-review', validate(params, 'params'), asyncHandler(async (request, response) => {
     requireBoostAdmin(request);
+    const dimension = z.enum(['daily','age','gender','region']).optional().safeParse(request.query.dimension);
+    if (!dimension.success) throw new AppError(400, 'invalid_dimension', 'Choose a supported report.');
     const companyId = request.studio.id;
     const { rows: [ad] } = await db.query(
       `SELECT r.*, a.currency, c.token_encrypted FROM (
@@ -126,8 +128,13 @@ export function addStudioPaidPromotionRoutes(router, db) {
     );
     if (!ad) throw notFound('No Meta ad is available for this post and connected ad account.');
     try {
-      const review = await readMetaAdReview(decryptToken(ad.token_encrypted, companyId), ad.ad_account_id, ad.ad_id, ad.ad_set_id, ad.campaign_id);
+      const token = decryptToken(ad.token_encrypted, companyId);
       response.setHeader('Cache-Control', 'no-store');
+      if (dimension.data) {
+        const report = await readAdBreakdown(token, ad.ad_account_id, ad.ad_id, ad.ad_set_id, ad.campaign_id, dimension.data);
+        return response.json({ report });
+      }
+      const review = await readMetaAdReview(token, ad.ad_account_id, ad.ad_id, ad.ad_set_id, ad.campaign_id);
       response.json({ review: { ...review, currency: review.currency ?? ad.currency } });
     } catch (error) {
       if (!(error instanceof MetaAdsError)) throw error;
