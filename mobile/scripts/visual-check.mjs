@@ -7,7 +7,8 @@ const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
 const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
 const mockReview = process.env.BIZCHAT_VISUAL_REVIEW === '1';
-const mockStudioHome = mockReview || process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
+const mockDashboard = process.env.BIZCHAT_VISUAL_DASHBOARD === '1';
+const mockStudioHome = mockDashboard || mockReview || process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
 const mockPaidPromotion = Boolean(process.env.BIZCHAT_PAID_PROMOTION_PREVIEW);
 const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1' || mockStudioHome || mockPaidPromotion;
 const mockCompanySwitch = process.env.BIZCHAT_VISUAL_COMPANY_SWITCH === '1';
@@ -62,6 +63,11 @@ try {
       grants: [{ userId: user.id, role: 'publisher' }] };
     studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
+    const demoTime = (hour) => new Date(Date.UTC(2026, 11, 29, hour)).toISOString();
+    if (mockDashboard) {
+      await page.clock.setFixedTime(new Date(demoTime(9)));
+      createdMeeting = { id: 'meet', title: 'Marketing meeting', starts_at: demoTime(13), status: 'scheduled', duration_minutes: 30, participants: [] };
+    }
     if (mockReview) Object.assign(studioDestination, {
       status: 'in_review', can_approve: true, can_auto_publish: true, media_type: 'video/mp4', media_name: 'reel.mp4',
       review_plan: { mode: 'paid', scheduledAt: null, account: '501', page: 'demo', currency: 'INR',
@@ -147,7 +153,13 @@ try {
             connection: { connected: false, expired: false, permissions: [], expiresAt: null, connectedAt: null },
             accounts: [],
           },
-          '/api/studio/post-destinations': { destinations: [studioDestination] },
+          '/api/studio/post-destinations': { destinations: mockDashboard ? [
+            studioDestination,
+            { ...studioDestination, id:'scheduled',post_id:'ig',media_type:'video/mp4',scheduled_at:demoTime(11), auto_publish:true },
+            { ...studioDestination, id:'pending',post_id:'fb',platform:'facebook',status:'in_review',can_approve:true,review_plan:{ mode:'organic', scheduledAt:demoTime(15) } },
+            { ...studioDestination, id:'older',post_id:'old',status:'published',published_at:demoTime(8),caption:'Published earlier' },
+            { ...studioDestination, id:'paid',post_id:'ad',promotion_mode:'paid',caption:'Old campaign' },
+          ] : [studioDestination] },
           '/api/studio/post-destinations/test-destination/paid-promotion': { brief: null, approval: null },
           '/api/studio/post-destinations/test-destination/paid-promotion/accounts': { accounts: [] },
         };
@@ -204,7 +216,7 @@ try {
               ...(mockVoice ? [{ id: '84000000-0000-0000-0000-000000000001', conversation_id: '70000000-0000-0000-0000-000000000000', sender_id: colleague.id, message_type: 'audio', content: null, edited_at: null, created_at: '2026-07-03T09:03:00.000Z', delivery_status: null, attachments: [{ id: '85000000-0000-0000-0000-000000000000', file_name: 'voice-message.wav', mime_type: 'audio/wav', file_size: voiceFixture.length }] }] : []),
             ] : [] }
           : path.endsWith('/calls/history')
-            ? { calls: mockCalls ? [{ id: '91000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', created_by: user.id, call_type: 'video', status: 'ended', participant_status: 'accepted', caller_first_name: user.first_name, caller_last_name: user.last_name, started_at: '2026-07-12T08:00:00.000Z', ended_at: '2026-07-12T08:12:30.000Z', end_reason: 'completed', created_at: '2026-07-12T08:00:00.000Z' }, { id: '92000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', created_by: colleague.id, call_type: 'audio', status: 'missed', participant_status: 'missed', caller_first_name: colleague.first_name, caller_last_name: colleague.last_name, started_at: null, ended_at: null, end_reason: 'unanswered', created_at: '2026-07-11T09:30:00.000Z' }] : [] }
+            ? { calls: mockDashboard ? [{ id:'missed',created_by:colleague.id,created_at:demoTime(8),status:'missed' }] : mockCalls ? [{ id: '91000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', created_by: user.id, call_type: 'video', status: 'ended', participant_status: 'accepted', caller_first_name: user.first_name, caller_last_name: user.last_name, started_at: '2026-07-12T08:00:00.000Z', ended_at: '2026-07-12T08:12:30.000Z', end_reason: 'completed', created_at: '2026-07-12T08:00:00.000Z' }, { id: '92000000-0000-0000-0000-000000000000', conversation_id: '70000000-0000-0000-0000-000000000000', created_by: colleague.id, call_type: 'audio', status: 'missed', participant_status: 'missed', caller_first_name: colleague.first_name, caller_last_name: colleague.last_name, started_at: null, ended_at: null, end_reason: 'unanswered', created_at: '2026-07-11T09:30:00.000Z' }] : [] }
           : path.includes('/meetings/') && method === 'PUT'
             ? (() => {
               const input = route.request().postDataJSON();
@@ -250,6 +262,10 @@ try {
   }
 
   await page.goto(webUrl, { waitUntil: 'domcontentloaded' });
+  const mobileStudio = page.viewportSize().width < 900;
+  const openContent = async (name) => {
+    for (const label of ['More', 'My Content', name]) await page.getByRole('button', { name: label, exact: true }).click();
+  };
   if (mockInstagram) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
@@ -316,9 +332,26 @@ try {
     if (!removedStudioDraft) throw new Error('Draft removal did not reach the API');
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Instagram callback, scheduling, cancellation, account removal and draft removal passed.');
+  } else if (mockDashboard) {
+    page.setDefaultTimeout(6000);
+    const button = name => page.getByRole('button',{name,exact:true});
+    await page.getByText('Missed calls today').waitFor();
+    await page.getByText('Instagram Reel',{exact:true}).waitFor();
+    await page.getByText('Facebook post',{exact:true}).waitFor();
+    await page.screenshot({path:'/tmp/bizchat-mobile-today.png'});
+    await button('View Plan').click();
+    await page.getByText('Marketing meeting').waitFor();
+    if (await page.getByText(/Published earlier|Old campaign/).count()) throw new Error('History appeared in Plan');
+    await page.screenshot({path:'/tmp/bizchat-mobile-plan.png'});
+    await openContent('Ads');
+    await page.getByText('Old campaign').waitFor();
+    if (browserErrors.length) throw new Error(browserErrors.join('\n'));
+    console.log('Today, upcoming posts, meetings and legacy ad passed.');
   } else if (mockReview) {
     page.setDefaultTimeout(7000);
-    await page.getByRole('button', {name: /1 Pending approvals/}).click();
+    await page.getByRole('button', {name: /Pending approvals/}).waitFor();
+    await page.screenshot({path:'/tmp/bizchat-home-actions.png'});
+    await page.getByRole('button', {name: /Pending approvals/}).click();
     await page.getByRole('button', {name: 'Open review for reel.mp4'}).click();
     await page.getByLabel('Post caption', {exact: true}).fill('Reviewed Reel');
     await page.getByRole('button', {name: 'Schedule', exact: true}).click();
@@ -336,6 +369,34 @@ try {
     page.setDefaultTimeout(10_000);
     const heading = page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Divya$/ });
     await heading.waitFor();
+    if (mobileStudio) {
+      await page.getByText("You're all caught up").waitFor();
+      await page.screenshot({ path: '/tmp/bizchat-home-empty.png' });
+      await button('View Plan').click();
+      await button('Manage meetings').waitFor();
+      await button('Team').click();
+      await page.getByRole('tab',{name:'Chats',exact:true}).waitFor();
+      await page.screenshot({path:'/tmp/bizchat-mobile-team.png'});
+      for (const name of ['Groups','Calls','Chats']) await page.getByRole('tab',{name,exact:true}).click();
+      await button('Create').click();
+      await button('Meeting').click();
+      await page.getByLabel('Meeting title',{exact:false}).first().waitFor();
+      await button('Home').click();
+      for (const [label, picker] of [['Video','Choose video'],['Post','Choose photo']]) {
+        await button('Create').click();
+        await button(label).waitFor();
+        await page.waitForTimeout(450);
+        await page.screenshot({path:'/tmp/bizchat-create-sheet.png'});
+        await button(label).click();
+        await button(picker).waitFor();
+        await button('Home').click();
+      }
+      await openContent('Approved');
+      await button('Open publication for preview.png').waitFor();
+      await button('Home').click();
+      await button('Create').click();
+      await button('Post').click();
+    } else {
     await button('0 Pending approvals').waitFor();
     await page.screenshot({ path: '/tmp/nexochat-studio-home.png', fullPage: true });
     for (const [shortcut, picker] of [['New image post', 'Choose photo'], ['New reel', 'Choose video'], ['Upload content', 'Choose photo or video']]) {
@@ -358,6 +419,7 @@ try {
     }
     // A call must ring over Studio without discarding what is being written.
     await button('Upload content').click();
+    }
     const draft = page.getByPlaceholder('Write a caption');
     await draft.fill('Half-written caption');
     let ringing = true;
@@ -406,7 +468,7 @@ try {
     console.log('Organization switch password checks passed.');
   } else if (mockPaidPromotion) {
     const button = (name) => page.getByRole('button', { name, exact: true });
-    await button('1 Ready to publish').click();
+    if (mobileStudio) await openContent('Approved'); else await button('1 Ready to publish').click();
     await button('Open publication for preview.png').click();
     await button('Choose paid promotion').click();
     await button('Configure paid campaign brief').click();
@@ -452,7 +514,7 @@ try {
   } else if (mockStudio) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
-    await button('1 Ready to publish').click();
+    if (mobileStudio) await openContent('Approved'); else await button('1 Ready to publish').click();
     await button('Open publication for preview.png').click();
     if (await button('Schedule post').count()) throw new Error('Scheduling was offered without an Instagram connection');
     if (await button('Choose paid promotion').count()) throw new Error('Paid promotion was offered without API support');
@@ -460,10 +522,16 @@ try {
     if (process.env.BIZCHAT_MANUAL_POST_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_MANUAL_POST_PREVIEW, fullPage: true });
     await page.getByLabel('Live post URL').fill('https://example.com/studio-post');
     await button('Save published link').click();
-    await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
-    await button('Publication history').click();
+    if (mobileStudio) {
+      await page.getByText('No posts in this view.', { exact: true }).waitFor();
+      await openContent('Published');
+    } else {
+      await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
+      await button('Publication history').click();
+    }
     await button('Open publication for preview.png').click();
     await page.getByText('https://example.com/studio-post', { exact: true }).waitFor();
+    if (!mobileStudio) {
     const createPosts = page.waitForRequest((req) => {
       const url = new URL(req.url());
       return url.pathname === '/api/studio/posts' && url.searchParams.get('view') === 'create';
@@ -473,6 +541,7 @@ try {
     await createPosts;
     await page.getByText('No Studio posts yet.', { exact: true }).waitFor();
     await page.getByText('No posts in this view.', { exact: true }).waitFor();
+    }
     if (process.env.BIZCHAT_CREATE_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_CREATE_PREVIEW, fullPage: true });
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Studio manual posting and publication history passed.');
@@ -612,10 +681,18 @@ try {
     page.setDefaultTimeout(10_000);
     const button = (name) => page.getByRole('button', { name, exact: true });
     await page.getByRole('heading', { name: /, Meera$/ }).waitFor();
-    await button(page.viewportSize().width < 900 ? 'Admin' : 'Admin overview').click();
-    await page.getByRole('heading', { name: 'Departments & teams' }).waitFor();
+    if (mobileStudio) {
+      await button('More').click();
+      await button('Administration').waitFor();
+      await page.screenshot({ path: '/tmp/bizchat-mobile-more.png' });
+      await button('Administration').click();
+      await button('Employees').waitFor();
+    } else {
+      await button('Admin overview').click();
+      await page.getByRole('heading', { name: 'Departments & teams' }).waitFor();
+    }
     await page.screenshot({ path: `/tmp/nexochat-admin-overview-${page.viewportSize().width}.png` });
-    await button('2 Active employees').click();
+    await button(mobileStudio ? 'Employees' : '2 Active employees').click();
     await button('View or edit Divya Manoj').click();
     await button('Back to users').click();
     await page.getByText('Users', { exact: true }).last().waitFor();

@@ -24,7 +24,7 @@ const alignments: { value: CaptionAlign; label: string; icon: typeof AlignLeft }
 ];
 const statusLabels = { draft: 'Draft', in_review: 'In review', changes_requested: 'Changes requested', approved: 'Approved' };
 
-export default function StudioPosts({ token, userId, companyAdmin, canEdit, canReview, canTranslate, languages, onDestinationAdded, startNew = null, reviewOnly = false }: {
+export default function StudioPosts({ token, userId, companyAdmin, canEdit, canReview, canTranslate, languages, onDestinationAdded, startNew = null, draftsOnly = false, reviewOnly = false }: {
   token: string;
   userId: string;
   companyAdmin: boolean;
@@ -35,6 +35,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   onDestinationAdded: () => void;
   startNew?: StudioMediaKind | null;
   reviewOnly?: boolean;
+  draftsOnly?: boolean;
 }) {
   const { theme } = useTheme();
   const wideEditor = useWindowDimensions().width >= 1100;
@@ -165,7 +166,8 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   const inputStyle = [styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.page }];
   const card = [styles.card, { backgroundColor: theme.surface, borderColor: theme.border }];
   const targetName = languages[target] || 'English';
-  const visiblePosts = reviewOnly ? posts.filter((post) => post.status === 'in_review') : posts;
+  const visiblePosts = reviewOnly ? posts.filter((post) => post.status === 'in_review')
+    : draftsOnly ? posts.filter(p => p.destination_mode ? p.draft_destinations_only : ['draft','changes_requested'].includes(p.status)) : posts;
   const videoSource = file ? (/\.mp4$/i.test(file.name) ? file : undefined)
     : editing && editing !== 'new' && editing.media_type === 'video/mp4' ? editing.id : undefined;
   if (Platform.OS !== 'web') return <View style={card}><Text style={{ color: theme.text }}>Open Nexochat in a web browser to upload and review Studio posts.</Text></View>;

@@ -74,6 +74,7 @@ import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
 import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
 import { PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans/700Bold';
 import { useFonts } from 'expo-font';
+import StudioBar, { type StudioTarget } from './src/StudioBar';
 import StudioScreen, { type WorkspaceSection } from './src/StudioScreen';
 import PlatformConsole from './src/PlatformConsole';
 import LoginScreen from './src/LoginScreen';
@@ -462,6 +463,8 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
   const [section, setSection] = useState<WorkspaceSection>('home');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [canCreateContent, setCanCreateContent] = useState(false);
+  const [initialMedia, setInitialMedia] = useState<'image' | 'video' | null>(null);
   const [hasStudio, setHasStudio] = useState(false);
   const [checkingRole, setCheckingRole] = useState(true);
   const [teamRequest, setTeamRequest] = useState<{ view: TeamShortcut; id: number }>({ view: 'chats', id: 0 });
@@ -474,7 +477,8 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
     setScreen('people');
   }
 
-  function openWorkspace(next: WorkspaceSection) {
+  function openWorkspace(next: WorkspaceSection, media: 'video' | 'image' | null = null) {
+    setInitialMedia(media);
     setSection(next);
     setScreen('workspace');
   }
@@ -496,6 +500,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
         const studio = Boolean(access?.canAccessWorkspace);
         setCurrentUser(user);
         setHasStudio(studio);
+        setCanCreateContent(Boolean(access?.canCreate && Platform.OS === 'web'));
         setSection(Platform.OS === 'web' && ['/instagram-connect', '/facebook-connect'].includes(window.location.pathname) ? 'accounts' : 'home');
         if (!openingLink.current) setScreen(user.role === 'super_admin' ? 'platform' : studio ? 'workspace' : 'people');
       } catch (error) {
@@ -540,7 +545,7 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
         renderCreate={(onCreated) => <CreateCompanyScreen token={token} onCreated={onCreated} onLogout={onLogout} />} />;
     }
     if (screen === 'workspace') {
-      return <StudioScreen key={token} token={token} user={user} initialSection={section} unread={unread} onTeam={openTeam}
+      return <StudioScreen key={token} token={token} user={user} initialSection={section} initialMedia={initialMedia} unread={unread} onTeam={openTeam}
         renderUsers={() => userList(true)} renderDepartments={() => <DepartmentManagement token={token} onChange={() => {}} />} onAddEmployee={() => setScreen('create')}
         onOpenConversation={onOpenConversation} onSwitchOrganization={onSwitchOrganization} onLogout={onLogout} />;
     }
@@ -562,7 +567,12 @@ function AdminApp({ token, pendingDeepLink, onPendingDeepLinkHandled, onOpenConv
   return <View style={styles.flex}>
     {inTeam ? null : <View style={styles.flex}>{content(currentUser)}</View>}
     <View style={inTeam ? styles.flex : styles.callLayer}>
-      <PeopleDirectoryScreen token={token} hidden={!inTeam} request={teamRequest} onUnread={setUnread} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled}
+      <PeopleDirectoryScreen token={token} hidden={!inTeam} request={teamRequest} canCreateContent={canCreateContent}
+        onStudioTab={hasStudio ? target => {
+          if (target === 'Meeting' || target === 'Team') openTeam(target === 'Meeting' ? 'schedule' : 'chats');
+          else if (target === 'Post' || target === 'Video') openWorkspace('create', target === 'Video' ? 'video' : 'image');
+          else openWorkspace(target === 'More' ? 'more' : target === 'Home' ? 'home' : 'plan');
+        } : undefined} onUnread={setUnread} pendingDeepLink={pendingDeepLink} onPendingDeepLinkHandled={onPendingDeepLinkHandled}
         onRequestCompanySwitch={onRequestCompanySwitch} onSwitchOrganization={onSwitchOrganization} onBack={goHome} backLabel={hasStudio ? 'Home' : 'Admin'}
         onManageUsers={isSuperAdmin || isCompanyAdmin ? showUsers : undefined} onLogout={onLogout} />
     </View>
@@ -581,7 +591,8 @@ function LoadingScreen() {
   );
 }
 
-function PeopleDirectoryScreen({ token, hidden, request, onUnread, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onBack, backLabel, onManageUsers, onLogout }: {
+function PeopleDirectoryScreen({ token, onStudioTab, canCreateContent, hidden, request, onUnread, pendingDeepLink, onPendingDeepLinkHandled, onRequestCompanySwitch, onSwitchOrganization, onBack, backLabel, onManageUsers, onLogout }: {
+  onStudioTab?: (target: StudioTarget) => void; canCreateContent: boolean;
   token: string; hidden: boolean; request: { view: TeamShortcut; id: number }; onUnread: (count: number) => void;
   pendingDeepLink: PendingDeepLink | null; onPendingDeepLinkHandled: () => void; onRequestCompanySwitch: CompanySwitchHandler;
   onSwitchOrganization: () => void; onBack?: () => void; backLabel: string; onManageUsers?: () => void; onLogout: () => Promise<void>;
@@ -1369,13 +1380,29 @@ function PeopleDirectoryScreen({ token, hidden, request, onUnread, pendingDeepLi
         <ScrollView contentContainerStyle={[styles.workspaceContent, !isDesktopWorkspace && { paddingBottom: 110 }, { backgroundColor: theme.page }]}>
           <View style={styles.listInner}>
             {error ? <FeedbackMessage type="error" message={error} /> : null}
+            {onStudioTab && !isDesktopWorkspace && !showDirectory && (workspaceTab === 'chats' || workspaceTab === 'calls') && (
+              <View style={[styles.workspaceSegmented, {backgroundColor:theme.surface,borderColor:theme.border}]}>
+                {(['Chats', 'Groups', 'Calls'] as const).map(label => {
+                  const selected = workspaceTab === 'calls' ? label === 'Calls' : label === (chatFilter === 'groups' ? 'Groups' : 'Chats');
+                  return <Pressable key={label} accessibilityRole="tab" accessibilityState={{ selected }} onPress={() => {
+                    setChatQuery('');
+                    setWorkspaceTab(label === 'Calls' ? 'calls' : 'chats');
+                    if (label !== 'Calls') setChatFilter(label === 'Groups' ? 'groups' : 'direct');
+                  }} style={[styles.workspaceSegment, selected && {borderBottomColor:theme.accent}]}>
+                    <Text style={{color:selected ? theme.accent : theme.muted}}>{label}</Text>
+                  </Pressable>;
+                })}
+              </View>
+            )}
             {workspaceTab === 'chats' && !showDirectory ? (
               <>
                 <Field label="Search chats" value={chatQuery} onChangeText={setChatQuery} placeholder="Person or group name" />
+                {(!onStudioTab || isDesktopWorkspace) && (
                 <View style={[styles.workspaceSegmented, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                   <Pressable accessibilityRole="tab" accessibilityState={{ selected: chatFilter === 'direct' }} onPress={() => setChatFilter('direct')} style={[styles.workspaceSegment, chatFilter === 'direct' && { borderBottomColor: theme.accent }]}><Text style={[styles.workspaceSegmentText, { color: chatFilter === 'direct' ? theme.accent : theme.muted }]}>Direct</Text></Pressable>
                   <Pressable accessibilityRole="tab" accessibilityState={{ selected: chatFilter === 'groups' }} onPress={() => setChatFilter('groups')} style={[styles.workspaceSegment, chatFilter === 'groups' && { borderBottomColor: theme.accent }]}><Text style={[styles.workspaceSegmentText, { color: chatFilter === 'groups' ? theme.accent : theme.muted }]}>Groups</Text></Pressable>
                 </View>
+                )}
                 {visibleConversations.length === 0 ? (
                   <View style={[styles.emptyState, { backgroundColor: theme.surface, borderColor: theme.border }]}><MessageCircle size={30} color={theme.muted} /><Text style={[styles.emptyTitle, { color: theme.text }]}>{chatQuery.trim() ? 'No matching chats' : `No ${chatFilter === 'groups' ? 'group chats' : 'direct chats'} yet`}</Text><Text style={[styles.emptyText, { color: theme.muted }]}>{chatQuery.trim() ? 'Try a different name.' : chatFilter === 'groups' ? 'Create a group to start a team conversation.' : 'Choose a colleague in People to begin.'}</Text></View>
                 ) : <View style={styles.workspaceConversationList}>{visibleConversations.map((item) => {
@@ -1488,7 +1515,9 @@ function PeopleDirectoryScreen({ token, hidden, request, onUnread, pendingDeepLi
             )}
           </View>
         </ScrollView>
-        {!isDesktopWorkspace ? <View style={[styles.workspaceBottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 8) }]}>{onBack ? navButton('admin', true) : null}{navButton('chats', true)}{navButton('people', true)}{navButton('calendar', true)}{navButton('calls', true)}{navButton('settings', true)}</View> : null}
+        {!isDesktopWorkspace && onStudioTab && !hidden ? <StudioBar active={workspaceTab === 'settings' ? 'More' : workspaceTab === 'calendar' ? 'Plan' : 'Team'}
+          canCreate={canCreateContent} unread={unreadTotal} onChoose={onStudioTab} />
+        : !isDesktopWorkspace ? <View style={[styles.workspaceBottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 8) }]}>{onBack ? navButton('admin', true) : null}{navButton('chats', true)}{navButton('people', true)}{navButton('calendar', true)}{navButton('calls', true)}{navButton('settings', true)}</View> : null}
       </View>
     </View>
   );

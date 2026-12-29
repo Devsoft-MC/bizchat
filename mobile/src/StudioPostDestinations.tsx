@@ -1,3 +1,5 @@
+import MobilePlan from './MobilePlan';
+import { needsAttention } from './MobileDashboard';
 import StudioPlan, { organicPlan, budget, planProblem } from './StudioPlan';
 import { decideDestination, type ReviewPlan } from './api';
 import { createElement, useEffect, useState } from 'react';
@@ -20,9 +22,9 @@ const labels = {
   approved: 'Approved', published_manually: 'Published manually', published: 'Published',
 };
 
-const views = ['All versions', 'Needs review', 'Ready to publish', 'Scheduled', 'Content calendar', 'Publication history'] as const;
+const views = ['Needs attention', 'Ads', 'All versions', 'Needs review', 'Ready to publish', 'Scheduled', 'Content calendar', 'Publication history'] as const;
 type DestinationView = typeof views[number];
-export type PublishView = 'Ready to publish' | 'Scheduled' | 'Publication history';
+export type PublishView = 'Needs attention' | 'Ads' | 'Ready to publish' | 'Scheduled' | 'Publication history';
 const workspaceViews = {
   create: ['All versions'],
   review: ['Needs review'],
@@ -164,7 +166,8 @@ function PostingTimeInput({ value, onChange, disabled }: {
   </View>;
 }
 
-export default function StudioPostDestinations({ token, userId, admin, revision, timezone, section, initialView }: {
+export default function StudioPostDestinations({ token, userId, admin, revision, timezone, section, initialView, mobile, onMeetings }: {
+  mobile: boolean; onMeetings: () => void;
   token: string; userId: string; admin: boolean; revision: number; timezone: string;
   section: keyof typeof workspaceViews;
   initialView?: PublishView;
@@ -218,9 +221,11 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
   const accountItems = items.filter((item) => !accountId || item.account_id === accountId);
   const visible = accountItems.filter((item) => {
     const published = item.status === 'published_manually' || item.status === 'published';
-    if (section === 'create') return !published;
+    if (section === 'create') return mobile ? ['draft','changes_requested'].includes(item.status) : !published;
+    if (view === 'Ads') return !!item.ad_delivery || (item.status === 'approved' && item.promotion_mode === 'paid');
+    if (view === 'Needs attention') return needsAttention(item);
     if (view === 'Needs review') return item.status === 'in_review';
-    if (view === 'Ready to publish') return item.status === 'approved' && !item.scheduled_at;
+    if (view === 'Ready to publish') return item.status === 'approved' && !item.scheduled_at && (!mobile || item.promotion_mode !== 'paid');
     if (view === 'Scheduled') return item.status === 'approved' && Boolean(item.scheduled_at);
     if (view === 'Publication history') return published;
     return true;
@@ -248,21 +253,38 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
       can={(role) => can(item, role)} onUpdated={reload} />;
   }
   const calendarItem = accountItems.find(({ id, status, scheduled_at }) =>
-    id === calendarDestination && (status === 'published_manually' || status === 'published' || (status === 'approved' && scheduled_at)));
+    id === calendarDestination && (mobile || status === 'published_manually' || status === 'published' || (status === 'approved' && scheduled_at)));
   const detail = accountItems.filter(({ post_id }) => post_id === openPost);
-  const detailItems = section === 'review' ? detail.filter(({ status }) => status !== 'draft')
+  const detailItems = mobile && grouped ? visible.filter(item => item.post_id === openPost) : section === 'review' ? detail.filter(({ status }) => status !== 'draft')
     : detail.filter(({ status }) => status === 'approved' || status === 'published_manually' || status === 'published');
   const batchItems = detailItems.filter((item) => section === 'review'
     ? item.status === 'in_review' && can(item, 'approver')
     : !item.ad_delivery && item.status === 'approved' && item.promotion_mode !== 'paid' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
       && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
 
+  if (mobile && section === 'plan') return <View style={styles.section}>
+    {error && <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text>}
+    {error && <Pressable accessibilityRole="button" onPress={reload}><Text style={{color:theme.accent}}>Retry</Text></Pressable>}
+    {calendarItem ? <>
+      <Pressable accessibilityRole="button" style={styles.button} onPress={()=>setCalendarDestination('')}>
+        <Text style={{color:theme.accent}}>Back to Plan</Text>
+      </Pressable>
+      {card(calendarItem)}
+    </> : <>
+      {accounts.length > 1 && <CampaignChoice label="Social account" value={accountId} disabled={loading}
+        choices={[{value:'',label:'All accounts'}, ...accounts.map(a=>({value:a.id,label:a.display_name+' · '+studioPlatformLabels[a.platform]}))]}
+        onChange={setAccountId}/>}
+      <MobilePlan token={token} userId={userId} posts={accountItems} timezone={dateFormat.resolvedOptions().timeZone}
+        onPost={setCalendarDestination} onMeetings={onMeetings} reload={reload}/>
+    </>}
+  </View>;
+  const mobileTitle = view === 'Ready to publish' ? 'Approved' : view === 'Publication history' ? 'Published' : view;
   return (
     <View nativeID="studio-destination-versions" style={styles.section}>
-      <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>
-        {section === 'publish' ? 'Publishing queue' : view === 'All versions' ? 'Posts by social account' : view}
+      <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>
+        {section === 'publish' ? (mobile ? mobileTitle : 'Publishing queue') : view === 'All versions' ? 'Posts by social account' : view}
       </Text>
-      {availableViews.length > 1 ? <View style={styles.actions}>
+      {!mobile && availableViews.length > 1 ? <View style={styles.actions}>
         {availableViews.map((label) => (
           <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: view === label }}
             style={[styles.button, { borderColor: view === label ? theme.accent : theme.border }]} onPress={() => { setView(label); setOpenPost(''); }}>
@@ -305,16 +327,16 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
       {grouped && !detailItems.length ? [...groups].map(([postId, group]) => (
         <Pressable key={postId} accessibilityRole="button" accessibilityLabel={`Open ${section === 'review' ? 'review' : 'publication'} for ${group[0].media_name}`}
           onPress={() => setOpenPost(postId)} style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <Text numberOfLines={2} style={[styles.title, { color: theme.headerText }]}>{group[0].source_caption || group[0].caption || group[0].media_name}</Text>
+          <Text numberOfLines={2} style={[styles.title, { color: theme.text }]}>{group[0].source_caption || group[0].caption || group[0].media_name}</Text>
           <Text style={{ color: theme.muted }}>{group.map(studioAccountLabel).join(' · ')}</Text>
         </Pressable>
       )) : null}
       {grouped && detailItems.length ? (
         <View style={styles.section}>
           <Pressable accessibilityRole="button" onPress={() => setOpenPost('')} style={styles.button}>
-            <Text style={{ color: theme.accent }}>{section === 'review' ? 'Back to review queue' : 'Back to publishing queue'}</Text>
+            <Text style={{ color: theme.accent }}>{section === 'review' ? 'Back to review queue' : mobile ? 'Back to '+mobileTitle : 'Back to publishing queue'}</Text>
           </Pressable>
-          <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>
+          <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>
             {detailItems[0].source_caption || detailItems[0].media_name}
           </Text>
           {Platform.OS === 'web' && section === 'review' ? <ReviewMedia key={detailItems[0].id} token={token} item={detailItems[0]} /> : null}
@@ -425,7 +447,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   const [copied, setCopied] = useState(false);
   const editable = can('editor') && ['draft', 'changes_requested'].includes(item.status);
   const reviewable = can('approver') && item.status === 'in_review';
-  const publishable = !item.ad_delivery && (can('publisher') || (item.review_plan && can('approver'))) && item.status === 'approved' && item.publish_state !== 'processing';
+  const publishable = item.status === 'approved' && !item.ad_delivery && (can('publisher') || (item.review_plan && can('approver'))) && item.publish_state !== 'processing';
   const organic = item.promotion_mode !== 'paid';
   const canChoosePromotionMode = !item.review_plan && item.promotion_mode != null && publishable && !item.scheduled_at && !item.published_at && !item.publish_sent;
   const autoScheduled = item.auto_publish && Boolean(item.scheduled_at);
@@ -647,7 +669,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   );
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[styles.title, { color: theme.headerText }]}>{studioAccountLabel(item)} · {item.publish_state === 'failed' ? 'Publishing failed' : labels[item.status]}</Text>
+      <Text style={[styles.title, { color: theme.text }]}>{studioAccountLabel(item)} · {item.publish_state === 'failed' ? 'Publishing failed' : labels[item.status]}</Text>
       <Text style={{ color: theme.muted }}>{item.display_name} · {format} · {item.media_name}</Text>
       {editable || reviewable ? <>
         <TextInput accessibilityLabel="Post caption" multiline maxLength={2200} editable={!busy} value={copy} onChangeText={setCopy}
@@ -713,7 +735,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
       {form ? (
         <View style={styles.section}>
           {form === 'link' ? <>
-            <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Publish manually to {studioAccountLabel(item)}</Text>
+            <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Publish manually to {studioAccountLabel(item)}</Text>
             {Platform.OS === 'web' ? action('Download approved media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
             {Platform.OS === 'web' && item.caption && typeof navigator !== 'undefined' && navigator.clipboard ? action(copied ? 'Caption copied' : 'Copy approved caption',
               () => void run(async () => { await navigator.clipboard.writeText(item.caption); setCopied(true); }, false)) : null}
@@ -723,7 +745,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
             <Text style={{ color: theme.muted }}>This will publish as a {format.toLowerCase()} on {platform}.</Text>
             <PostingTimeInput value={input} onChange={setInput} disabled={busy} />
             </> : form === 'paid' ? <>
-              <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Paid campaign planning brief</Text>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Paid campaign planning brief</Text>
               <Text style={{ color: theme.muted }}>This is a planning brief. A selected Meta location and account can be checked, but saving or internal approval does not create or submit an ad and cannot spend money.</Text>
               <CampaignChoice label="Objective" value={paidBrief.objective} choices={objectiveChoices} disabled={busy}
                 onChange={(objective) => setPaidBrief({ ...paidBrief, objective })} />
@@ -784,7 +806,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
                   </Text> : null}
                 </View> : null}
               <View style={[styles.approval, { borderColor: theme.border }]}>
-                <Text style={[styles.title, { color: theme.headerText }]}>Internal budget approval</Text>
+                <Text style={[styles.title, { color: theme.text }]}>Internal budget approval</Text>
                 <Text style={{ color: theme.muted }}>This records an internal acknowledgement of the saved plan only. It does not create an ad or authorize a Meta charge.</Text>
                 {paidApproval ? <>
                   <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
@@ -803,7 +825,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
                 </Pressable> : <Text style={{ color: theme.muted }}>An organization admin can approve a saved brief with a verified Meta location, an active ad account and a future start.</Text>}
               </View>
               {admin && pilotPlatform && (pausedBoost || canPrepareBoost) ? <View style={[styles.approval, { borderColor: theme.border }]}>
-                <Text style={[styles.title, { color: theme.headerText }]}>{instagramReel ? 'Paused Instagram Reels ad' : 'Paused Facebook boost'}</Text>
+                <Text style={[styles.title, { color: theme.text }]}>{instagramReel ? 'Paused Instagram Reels ad' : 'Paused Facebook boost'}</Text>
                 {pausedBoost ? <>
                   <Text accessibilityLiveRegion="polite" style={{ color: theme.text }}>
                     {pausedBoost.state === 'created_paused' ? 'Created in Meta as paused.'

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { ChevronRight, UserPlus } from 'lucide-react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { getDepartments, getStudioPostDestinations, getStudioPosts, getStudioSocialAccounts, getUsers, studioPlatformLabels, type StudioSocialAccount } from './api';
 import { useTheme } from './theme';
 import type { Department, User } from './types';
@@ -8,8 +8,8 @@ import { Badge, fonts, Panel, PanelHeader, SoftButton, StatCard } from './ui';
 
 export type AdminSection = 'users' | 'departments' | 'members' | 'accounts' | 'review';
 
-export default function AdminOverview({ token, studio, wide, onOpen, onAddEmployee }: {
-  token: string; studio: boolean; wide: boolean; onOpen: (section: AdminSection) => void; onAddEmployee: () => void;
+export default function AdminOverview({ token, studio, wide, onOpen }: {
+  token: string; studio: boolean; wide: boolean; onOpen: (section: AdminSection) => void;
 }) {
   const { theme } = useTheme();
   const [data, setData] = useState<{ users: User[]; departments: Department[]; accounts: StudioSocialAccount[]; pending: number | string }>();
@@ -21,15 +21,15 @@ export default function AdminOverview({ token, studio, wide, onOpen, onAddEmploy
     Promise.all([
       getUsers(token), getDepartments(token),
       studio ? getStudioSocialAccounts(token) : { accounts: [] },
-      studio ? getStudioPosts(token) : { posts: [], hasMore: false },
-      studio ? getStudioPostDestinations(token) : { destinations: [] },
+      studio && wide ? getStudioPosts(token) : { posts: [], hasMore: false },
+      studio && wide ? getStudioPostDestinations(token) : { destinations: [] },
     ]).then(([users, departments, { accounts }, { posts, hasMore }, { destinations }]) => {
       const pending = posts.filter((post) => !post.destination_mode && post.status === 'in_review').length
         + destinations.filter(({ status }) => status === 'in_review').length;
       if (active) setData({ users, departments, accounts, pending: hasMore ? `${pending}+` : pending });
     }).catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load the overview.'); });
     return () => { active = false; };
-  }, [token, studio, retry]);
+  }, [token, studio, retry, wide]);
 
   if (error) return <Panel>
     <Text accessibilityRole="alert" style={[styles.copy, { color: theme.text }]}>{error}</Text>
@@ -39,11 +39,22 @@ export default function AdminOverview({ token, studio, wide, onOpen, onAddEmploy
   const employees = data.users.filter(({ status }) => status === 'active');
   const departments = data.departments.filter(({ status }) => status === 'active');
   const links = [
-    { label: 'Users', section: 'users' as const },
+    { label: 'Employees', section: 'users' as const },
     { label: 'Departments', section: 'departments' as const },
     ...(studio ? [{ label: 'Roles & permissions', section: 'members' as const }, { label: 'Social accounts', section: 'accounts' as const }] : []),
   ];
 
+  if (!wide) {
+    const counts: Partial<Record<AdminSection, number>> = {users: employees.length, departments: departments.length, accounts: data.accounts.length};
+    return <Panel>
+      {links.map(({label, section}, index) => <Pressable key={section} accessibilityRole="button" accessibilityLabel={label}
+        onPress={() => onOpen(section)} style={[styles.row, index > 0 && styles.divided, {borderColor:theme.border}]}>
+        <Text style={[styles.name, {color:theme.text}]}>{label}</Text>
+        {counts[section] !== undefined && <Text style={{color:theme.muted}}>{counts[section]}</Text>}
+        <ChevronRight size={18} color={theme.muted}/>
+      </Pressable>)}
+    </Panel>;
+  }
   return <View style={styles.page}>
     <View style={styles.wrap}>
       <StatCard label="Active employees" value={employees.length} tone="neutral" onPress={() => onOpen('users')} />
@@ -51,12 +62,6 @@ export default function AdminOverview({ token, studio, wide, onOpen, onAddEmploy
       {studio ? <StatCard label="Social accounts" value={data.accounts.length} tone="violet" onPress={() => onOpen('accounts')} /> : null}
       {studio ? <StatCard label="Pending approvals" value={data.pending} tone="teal" onPress={() => onOpen('review')} /> : null}
     </View>
-    {!wide ? <Panel>
-      {links.map(({ label, section }, index) => <Pressable key={section} accessibilityRole="button" accessibilityLabel={`Open ${label.toLowerCase()}`} onPress={() => onOpen(section)}
-        style={[styles.row, index > 0 && styles.divided, { borderColor: theme.border }]}>
-        <Text style={[styles.name, { color: theme.text }]}>{label}</Text><ChevronRight size={18} color={theme.muted} />
-      </Pressable>)}
-    </Panel> : null}
     <View style={[styles.columns, wide && styles.columnsWide]}>
       <Panel style={wide && styles.column}>
         <PanelHeader title="Departments & teams" action="Manage departments" onAction={() => onOpen('departments')} />
@@ -76,7 +81,7 @@ export default function AdminOverview({ token, studio, wide, onOpen, onAddEmploy
             <Text style={[styles.name, { color: theme.text }]}>@{account.handle}</Text>
             <Text style={[styles.copy, { color: theme.muted }]}>{studioPlatformLabels[account.platform]} · {account.display_name}</Text>
           </View>
-          <Badge label="Manual posting" tone="neutral" />
+          <Badge label={account.connection_status === 'connected' ? 'Connected' : account.connection_status === 'expired' ? 'Reconnect' : 'Manual posting'} tone="neutral" />
         </View>)}
         {!data.accounts.length ? <Text style={[styles.copy, { color: theme.muted }]}>No social accounts added yet.</Text> : null}
       </Panel> : <Panel style={wide && styles.column}>
@@ -84,7 +89,6 @@ export default function AdminOverview({ token, studio, wide, onOpen, onAddEmploy
         <Text style={[styles.copy, { color: theme.muted }]}>Studio is not enabled for this organization. Contact Nexovant Solutions to turn it on.</Text>
       </Panel>}
     </View>
-    {!wide ? <SoftButton label="Add employee" icon={UserPlus} tone="blue" onPress={onAddEmployee} /> : null}
   </View>;
 }
 
