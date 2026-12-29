@@ -1,3 +1,5 @@
+import StudioPlan, { organicPlan, budget, planProblem } from './StudioPlan';
+import { decideDestination, type ReviewPlan } from './api';
 import { createElement, useEffect, useState } from 'react';
 import { Alert, FlatList, Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronDown } from 'lucide-react-native';
@@ -5,7 +7,7 @@ import {
   approveStudioPaidPromotionBrief, downloadStudioDestinationMedia, getStudioPaidAudienceEstimate, getStudioPaidPromotionAccounts, getStudioPaidPromotionBrief, getStudioPostDestinations,
   createStudioPausedBoost, getStudioInstagramMinimumBudget, getStudioMetaAdReview, getStudioPausedBoost, prepareStudioInstagramAd, revokeStudioPaidPromotionApproval,
   getStudioSocialAccounts, loadStudioDestinationMedia, saveStudioPaidPromotionBrief, searchStudioPaidPromotionLocations,
-  studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
+  studioAccountLabel, studioPlatformLabels, updateStudioDestinationBatch, updateStudioPostDestination,
   type StudioAccountRole, type StudioDestinationAction, type StudioMetaAdsAccount, type StudioMetaAdsLocation, type StudioPaidPromotionApproval,
   type StudioMetaAdReview, type StudioPausedBoost, type StudioPostDestination, type StudioSocialAccount,
 } from './api';
@@ -186,12 +188,13 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
       .then(([posts, social]) => {
         if (active) { setItems(posts.destinations); setAccounts(social.accounts); }
       }).catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Unable to load destination versions.');
+        if (active) setError(cause instanceof Error ? cause.message : 'Unable to load posts.');
       }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [token, revision, refresh]);
 
-  const hasActivePublishing = items.some(({ status, auto_publish, publish_state, scheduled_at, reel_preparation }) =>
+  const hasActivePublishing = items.some(({ status, auto_publish, publish_state, scheduled_at, reel_preparation, ad_delivery }) =>
+    (ad_delivery && ['queued','processing','video'].includes(ad_delivery.state)) ||
     reel_preparation === 'queued' || reel_preparation === 'preparing'
     || (status === 'approved' && auto_publish && publish_state !== 'failed' && Boolean(scheduled_at)));
   useEffect(() => {
@@ -251,13 +254,13 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
     : detail.filter(({ status }) => status === 'approved' || status === 'published_manually' || status === 'published');
   const batchItems = detailItems.filter((item) => section === 'review'
     ? item.status === 'in_review' && can(item, 'approver')
-    : item.status === 'approved' && item.promotion_mode !== 'paid' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
+    : !item.ad_delivery && item.status === 'approved' && item.promotion_mode !== 'paid' && can(item, 'publisher') && item.can_auto_publish && item.publish_state !== 'processing'
       && (view === 'Scheduled' ? Boolean(item.scheduled_at) : !item.scheduled_at));
 
   return (
     <View nativeID="studio-destination-versions" style={styles.section}>
       <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>
-        {section === 'publish' ? 'Publishing queue' : view === 'All versions' ? 'Destination versions' : view}
+        {section === 'publish' ? 'Publishing queue' : view === 'All versions' ? 'Posts by social account' : view}
       </Text>
       {availableViews.length > 1 ? <View style={styles.actions}>
         {availableViews.map((label) => (
@@ -280,10 +283,10 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
         </View>
       ) : null}
       <Pressable accessibilityRole="button" disabled={loading} onPress={reload} style={styles.button}>
-        <Text style={{ color: theme.accent }}>Refresh destinations</Text>
+        <Text style={{ color: theme.accent }}>Refresh posts</Text>
       </Pressable>
       {error ? <Text accessibilityRole="alert" style={{ color: theme.text }}>{error}</Text> : null}
-      {loading ? <Text style={{ color: theme.muted }}>Loading destinations…</Text> : null}
+      {loading ? <Text style={{ color: theme.muted }}>Loading posts…</Text> : null}
       {!error && view === 'Content calendar' ? (
         <>
           <View style={calendarItem ? styles.hidden : undefined}>
@@ -297,13 +300,13 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
           </> : null}
         </>
       ) : null}
-      {view !== 'Content calendar' && !visible.length && !detailItems.length && !loading && !error ? <Text style={{ color: theme.muted }}>No destinations in this view.</Text> : null}
+      {view !== 'Content calendar' && !visible.length && !detailItems.length && !loading && !error ? <Text style={{ color: theme.muted }}>No posts in this view.</Text> : null}
       {!grouped && view !== 'Content calendar' ? visible.map(card) : null}
       {grouped && !detailItems.length ? [...groups].map(([postId, group]) => (
         <Pressable key={postId} accessibilityRole="button" accessibilityLabel={`Open ${section === 'review' ? 'review' : 'publication'} for ${group[0].media_name}`}
           onPress={() => setOpenPost(postId)} style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text numberOfLines={2} style={[styles.title, { color: theme.headerText }]}>{group[0].source_caption || group[0].caption || group[0].media_name}</Text>
-          <Text style={{ color: theme.muted }}>{group.length} {group.length === 1 ? 'destination' : 'destinations'} · {group.map(({ handle }) => `@${handle}`).join(', ')}</Text>
+          <Text style={{ color: theme.muted }}>{group.map(studioAccountLabel).join(' · ')}</Text>
         </Pressable>
       )) : null}
       {grouped && detailItems.length ? (
@@ -315,9 +318,9 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
             {detailItems[0].source_caption || detailItems[0].media_name}
           </Text>
           {Platform.OS === 'web' && section === 'review' ? <ReviewMedia key={detailItems[0].id} token={token} item={detailItems[0]} /> : null}
-          {batchItems.length > 1 && batchItems.length <= 10 && (section === 'review' || view !== 'Publication history') ? (
+          {batchItems.length > 1 && batchItems.length <= 10 && section === 'publish' && view !== 'Publication history' ? (
             <BatchDestinationActions key={batchItems.map(({ id, version }) => `${id}:${version}`).join(',')}
-              token={token} postId={openPost} items={batchItems} review={section === 'review'} onUpdated={reload} />
+              token={token} postId={openPost} items={batchItems} onUpdated={reload} />
           ) : null}
           {detailItems.map(card)}
         </View>
@@ -328,7 +331,7 @@ export default function StudioPostDestinations({ token, userId, admin, revision,
 
 function ReviewMedia({ token, item }: { token: string; item: StudioPostDestination }) {
   const { theme } = useTheme();
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(true);
   const [result, setResult] = useState<{ url?: string; error?: string }>({});
   useEffect(() => {
     if (!opened) return;
@@ -355,8 +358,8 @@ function ReviewMedia({ token, item }: { token: string; item: StudioPostDestinati
   </View>;
 }
 
-function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
-  token: string; postId: string; items: StudioPostDestination[]; review: boolean; onUpdated: () => void;
+function BatchDestinationActions({ token, postId, items, onUpdated }: {
+  token: string; postId: string; items: StudioPostDestination[]; onUpdated: () => void;
 }) {
   const { theme } = useTheme();
   const [input, setInput] = useState('');
@@ -369,23 +372,21 @@ function BatchDestinationActions({ token, postId, items, review, onUpdated }: {
     setBusy(true);
     setError('');
     try {
-      await updateStudioDestinationBatch(token, postId, items, review
-        ? { action: 'approve' }
-        : { action: 'schedule', scheduledAt: readPostingTime(input), autoPublish: true });
+      await updateStudioDestinationBatch(token, postId, items, { action: 'schedule', scheduledAt: readPostingTime(input), autoPublish: true });
       setOpen(false);
       onUpdated();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to update the destinations.');
+      setError(cause instanceof Error ? cause.message : 'Unable to update the selected posts.');
     } finally {
       setBusy(false);
     }
   }
 
   return <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-    <Text style={{ color: theme.text }}>{items.map(({ handle }) => `@${handle}`).join(', ')}</Text>
-    <Pressable accessibilityRole="button" disabled={busy} onPress={() => review ? void apply() : setOpen(!open)}
+    <Text style={{ color: theme.text }}>{items.map(studioAccountLabel).join(', ')}</Text>
+    <Pressable accessibilityRole="button" disabled={busy} onPress={() => setOpen(!open)}
       style={[styles.button, { borderColor: theme.accent }]}>
-      <Text style={{ color: theme.accent }}>{review ? `Approve ${items.length} destinations` : `Schedule ${items.length} posts`}</Text>
+      <Text style={{ color: theme.accent }}>{`Schedule ${items.length} posts`}</Text>
     </Pressable>
     {open ? <>
       <PostingTimeInput value={input} onChange={setInput} disabled={busy} />
@@ -424,12 +425,22 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   const [copied, setCopied] = useState(false);
   const editable = can('editor') && ['draft', 'changes_requested'].includes(item.status);
   const reviewable = can('approver') && item.status === 'in_review';
-  const publishable = can('publisher') && item.status === 'approved' && item.publish_state !== 'processing';
+  const publishable = !item.ad_delivery && (can('publisher') || (item.review_plan && can('approver'))) && item.status === 'approved' && item.publish_state !== 'processing';
   const organic = item.promotion_mode !== 'paid';
-  const canChoosePromotionMode = item.promotion_mode != null && publishable && !item.scheduled_at && !item.published_at && !item.publish_sent;
+  const canChoosePromotionMode = !item.review_plan && item.promotion_mode != null && publishable && !item.scheduled_at && !item.published_at && !item.publish_sent;
   const autoScheduled = item.auto_publish && Boolean(item.scheduled_at);
   const platform = studioPlatformLabels[item.platform];
   const instagramReel = item.platform === 'instagram' && item.media_type === 'video/mp4';
+  const [plan,setPlan]=useState<ReviewPlan>(item.review_plan ?? organicPlan);
+  const [copy,setCopy]=useState(item.caption);
+  const [ordinary,setOrdinary]=useState(false);
+  const spending=plan.mode!=='organic';
+  const manualReview=reviewable && !spending && !item.can_auto_publish;
+  const decide=()=>void run(async ()=>{
+    const problem=planProblem(plan,instagramReel);
+    if (problem) throw new Error(problem);
+    await decideDestination(token,item,reviewable?'approve':'submit',copy,plan,manualReview);
+  });
   const preparingReel = item.reel_preparation === 'queued' || item.reel_preparation === 'preparing';
   const format = item.media_type === 'video/mp4' ? (instagramReel ? 'Reel' : 'Video') : 'Photo';
   const pilotPlatform = item.platform === 'facebook' || instagramReel;
@@ -447,7 +458,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
       await action();
       if (update) onUpdated();
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : 'Unable to update this destination.');
+      setMessage(cause instanceof Error ? cause.message : `Unable to update the post for ${studioAccountLabel(item)}.`);
     } finally {
       setBusy(false);
     }
@@ -627,7 +638,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
       setMessage(cause instanceof Error ? cause.message : 'Invalid posting time.');
     }
   }
-  const inputLabel = form === 'caption' ? 'Destination caption'
+  const inputLabel = form === 'caption' ? `${platform} caption`
     : form === 'note' ? 'Review note' : 'Live post URL';
   const action = (label: string, onPress: () => void, disabled = busy) => (
     <Pressable accessibilityRole="button" disabled={disabled} style={[styles.button, { borderColor: theme.border, opacity: disabled ? 0.5 : 1 }]} onPress={onPress}>
@@ -636,9 +647,27 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
   );
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[styles.title, { color: theme.headerText }]}>{item.display_name} · {item.publish_state === 'failed' ? 'Publishing failed' : labels[item.status]}</Text>
-      <Text style={{ color: theme.muted }}>{platform} · {format} · @{item.handle} · {item.media_name}</Text>
-      <Text selectable style={{ color: theme.text, textAlign: item.caption_align }}>{item.caption || 'No caption'}</Text>
+      <Text style={[styles.title, { color: theme.headerText }]}>{studioAccountLabel(item)} · {item.publish_state === 'failed' ? 'Publishing failed' : labels[item.status]}</Text>
+      <Text style={{ color: theme.muted }}>{item.display_name} · {format} · {item.media_name}</Text>
+      {editable || reviewable ? <>
+        <TextInput accessibilityLabel="Post caption" multiline maxLength={2200} editable={!busy} value={copy} onChangeText={setCopy}
+          style={{color:theme.text,backgroundColor:theme.surfaceAlt,padding:12,borderRadius:8,minHeight:72}}/>
+        <StudioPlan token={token} accountId={item.account_id} reel={instagramReel} plan={plan}
+          change={p=>{setPlan(p);setOrdinary(false);}} disabled={busy}/>
+        {manualReview && <Text style={{color:theme.muted}}>Automatic posting is unavailable. Connect the account or choose On approval and post manually.</Text>}
+        {reviewable && spending && (admin ? <>
+          <Text style={{color:theme.muted}}>Approval authorizes Meta to spend up to {budget(plan)} on this Reel.</Text>
+          <Pressable accessibilityRole="checkbox" accessibilityState={{checked:ordinary}} onPress={()=>setOrdinary(!ordinary)}>
+            <Text style={{color:theme.accent}}>{ordinary?'☑':'☐'} This ad is outside Meta special ad categories.</Text>
+          </Pressable>
+        </> : <Text style={{color:theme.muted}}>A company administrator must authorize promotion spending.</Text>)}
+      </> : <Text selectable style={{ color: theme.text, textAlign: item.caption_align }}>{item.caption || 'No caption'}</Text>}
+      {item.ad_delivery && <Text selectable style={{color:theme.text}}>
+        {budget(plan)} · {item.ad_delivery.state==='activated'?'Ad activated · Check delivery in Meta':
+          item.ad_delivery.state==='needs_review'?'Check Ads Manager before retrying':
+          item.ad_delivery.state==='queued' && plan.mode==='both'?'Waiting for organic publication':'Preparing ad'}
+        {item.ad_delivery.campaign_id ? ' · Campaign '+item.ad_delivery.campaign_id : ''}
+      </Text>}
       {item.review_note ? <Text selectable style={{ color: theme.muted }}>Review note: {item.review_note}</Text> : null}
       {item.scheduled_at ? <Text style={{ color: theme.muted }}>{item.auto_publish ? 'Automatic posting planned for' : 'Planned for'} {dateFormat.format(new Date(item.scheduled_at))}</Text> : null}
       {preparingReel ? <Text accessibilityLiveRegion="polite" style={{ color: theme.muted }}>
@@ -670,9 +699,9 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
       {publishable && item.publish_state === 'failed' && item.publish_sent ? <Text style={{ color: theme.muted }}>Check the published posts on {platform} before posting manually.</Text> : null}
       <View style={styles.actions}>
         {Platform.OS === 'web' && form !== 'link' ? action('Download media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
-        {editable ? action('Edit caption', () => { setForm('caption'); setInput(item.caption); }) : null}
-        {editable ? action('Submit destination', () => apply({ action: 'submit' }), busy || Boolean(form)) : null}
-        {reviewable ? action('Approve destination', () => apply({ action: 'approve' }), busy || Boolean(form)) : null}
+        {editable ? action(`Submit ${platform} post for review`,decide,busy||Boolean(form)) : null}
+        {reviewable ? action((manualReview ? `Approve for manual posting on ${platform}` : plan.scheduledAt ? `Approve & Schedule on ${platform}` : `Approve & Publish on ${platform}`)+
+          (spending?' · Authorize '+budget(plan):''),decide,busy||Boolean(form)||(manualReview&&!!plan.scheduledAt)||(spending&&(!admin||!ordinary))) : null}
         {reviewable ? action('Request changes', () => { setForm('note'); setInput(''); }) : null}
         {publishable && organic && !autoScheduled ? action('Post manually', () => { setForm('link'); setInput(''); setCopied(false); }, busy || Boolean(form)) : null}
         {publishable && organic && item.can_auto_publish && item.reel_preparation !== 'failed' ? action(autoScheduled ? 'Reschedule post' : 'Schedule post', () => {
@@ -684,7 +713,7 @@ function DestinationCard({ item, token, admin, can, onUpdated, dateFormat, faceb
       {form ? (
         <View style={styles.section}>
           {form === 'link' ? <>
-            <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Publish manually to @{item.handle}</Text>
+            <Text accessibilityRole="header" style={[styles.title, { color: theme.headerText }]}>Publish manually to {studioAccountLabel(item)}</Text>
             {Platform.OS === 'web' ? action('Download approved media', () => void run(() => downloadStudioDestinationMedia(token, item), false)) : null}
             {Platform.OS === 'web' && item.caption && typeof navigator !== 'undefined' && navigator.clipboard ? action(copied ? 'Caption copied' : 'Copy approved caption',
               () => void run(async () => { await navigator.clipboard.writeText(item.caption); setCopied(true); }, false)) : null}

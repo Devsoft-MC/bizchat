@@ -100,6 +100,12 @@ Key implementation locations: `backend/src/lib/meta-ads.js`, `backend/src/routes
 - [ ] Verify production Meta configuration and a signed-in organization workflow only after the app permissions, Login for Business configuration, callback, and test account are approved.
 - [ ] Reconcile any partial paused-boost setup in Ads Manager before manual action. Studio stores returned object IDs and will not automatically retry a write with an unknown outcome.
 
+### Phase 2 — Paid post performance history (planned)
+
+- [ ] Save timestamped Meta reports for each paid post, linked to its organization, social account, campaign, ad set and ad. Keep the reporting period, campaign schedule, currency, budget, amount spent, impressions, reach, clicks and Meta delivery status at each level.
+- [ ] Show the latest report on the paid post and let authorized users open earlier reports after the campaign ends. Include remaining budget, percentage spent, campaign end time and last successful sync in the viewer’s time zone. Keep missing metrics distinct from reported zeros.
+- [ ] Verify that a Reel activated directly in Meta shows its latest delivery status even if Studio recorded it as paused at creation. Retain the last successful report if a refresh fails and mark it as out of date.
+
 ### Other deferred project work
 
 These items are also future work, not instructions to start now:

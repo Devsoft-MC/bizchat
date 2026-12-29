@@ -94,8 +94,11 @@ export function addStudioSocialAccountRoutes(router, db, requireAdmin) {
       if (!account.rowCount) throw notFound('Social account not found');
 
       const destinations = await client.query(
-        'SELECT publish_state FROM studio_post_destinations WHERE company_id = $1 AND account_id = $2 FOR UPDATE', target
+        'SELECT publish_state, ad_delivery FROM studio_post_destinations WHERE company_id = $1 AND account_id = $2 FOR UPDATE', target
       );
+      if (destinations.rows.some(({ad_delivery})=>ad_delivery && (!ad_delivery.endsAt || Date.parse(ad_delivery.endsAt)>Date.now()))) {
+        throw new AppError(409, 'ad_pending', 'Resolve outstanding promotions before removing this account.');
+      }
       if (destinations.rows.some(({ publish_state }) => publish_state === 'processing')) {
         throw new AppError(409, 'publish_in_progress', 'Wait for publishing to finish before removing this account.');
       }

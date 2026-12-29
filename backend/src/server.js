@@ -1,3 +1,4 @@
+import { startAdDelivery } from './lib/studio-ad-delivery.js';
 import { createServer } from 'node:http';
 import { createApp } from './app.js';
 import { closeDatabase, pool } from './config/database.js';
@@ -15,6 +16,7 @@ const server = createServer(app);
 const io = createRealtimeServer(server, pool);
 app.set('io', io);
 const stopPublisher = instagramConfigured() || facebookConfigured() ? startStudioPublisher(pool) : () => {};
+const stopAdDelivery = env.STUDIO_META_ADS_TEST_ACCOUNT_ID ? startAdDelivery(pool) : () => {};
 const stopReelPreparer = instagramConfigured() ? startStudioReelPreparer(pool) : () => {};
 
 server.listen(env.PORT, env.HOST, () => {
@@ -30,6 +32,7 @@ async function shutdown(signal) {
   console.log(`${signal} received, shutting down`);
   stopPublisher();
   stopReelPreparer();
+  stopAdDelivery();
   io.close();
   server.close(async () => {
     await closeDatabase();

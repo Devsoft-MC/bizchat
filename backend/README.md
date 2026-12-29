@@ -158,6 +158,18 @@ settings at a disposable database cluster, then run `STUDIO_TEST_DATABASE=studio
 from `backend/`. Use a database with the current schema already installed. The test rolls back
 its fixtures and mocks the transcription provider.
 
+## Creator and reviewer workflow
+
+Apply `database/migrations/024_studio_review_delivery.sql` before updating an existing API, then update the web client. The new approval endpoint can incur real advertising charges. The older internal approvals and paused setups have no delivery job and remain untouched.
+
+1. The creator selects the destination, caption, delivery mode and timing, then submits the plan. Paid and Both are available for Instagram MP4 Reels. Select a Meta city or region and the linked Page if several are connected.
+2. The account reviewer can request changes or edit and approve for immediate or scheduled publishing. Organic posts use the existing publisher. Unsupported accounts can use manual posting.
+3. For paid plans the reviewer must be a company administrator. Confirm the ad is outside special categories and explicitly authorize the displayed lifetime amount. The server checks the configured account, Meta minimum, company cap, identity and location. A changed budget requires a fresh decision.
+
+The worker processes a 24-hour Awareness ad using the approved video and caption. Both waits for organic publication and creates a separate ad. A scheduled campaign keeps its original end time even if processing delays delivery. The worker saves provider IDs, checks the budget, end time and child objects, then activates the ad, ad set and campaign in that order. Activation does not confirm impressions. Inspect Ads Manager for delivery, spending and any job marked `needs_review`. An uncertain write never triggers an automatic second creation attempt.
+
+## Legacy promotion briefs and paused setups
+
 Paid promotion briefs capture the objective, audience location, optional city radius, budget, call
 to action, and schedule. Publishers can request a Meta audience estimate from a saved Facebook or
 Instagram brief. Organization admins can use a selected ad account with `ads_read` to see campaign

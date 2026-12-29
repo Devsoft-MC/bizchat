@@ -87,7 +87,7 @@ const eligibleBoost = `
   JOIN studio_social_connections page ON page.company_id = s.company_id AND page.account_id = s.id AND page.status = 'connected'
     AND (page.expires_at IS NULL OR page.expires_at > now())
   WHERE d.company_id = $1 AND d.id = $2 AND d.version = $3 AND d.status = 'approved'
-    AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND b.ad_account_id = $4
+    AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND b.ad_account_id = $4
     AND b.budget_minor <= $5 AND page.provider_user_id = split_part($6, '_', 1)
     AND b.objective = 'awareness' AND b.starts_at > now()
     AND b.location_key IS NOT NULL AND b.location_type IN ('city', 'region')
@@ -117,7 +117,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
        WHERE r.company_id = $1 AND r.destination_id = $2 AND r.state = 'created_paused'`,
       [companyId, request.params.destinationId]
     );
-    if (!ad) throw notFound('No Meta ad is available for this destination and connected ad account.');
+    if (!ad) throw notFound('No Meta ad is available for this post and connected ad account.');
     try {
       const review = await readMetaAdReview(decryptToken(ad.token_encrypted, companyId), ad.ad_account_id, ad.ad_id);
       response.setHeader('Cache-Control', 'no-store');
@@ -222,7 +222,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
          JOIN studio_meta_ad_accounts a ON a.company_id = d.company_id AND a.ad_account_id = b.ad_account_id
            AND a.selected AND a.account_status = 1 AND a.last_seen_at IS NOT NULL
          WHERE d.company_id = $1 AND d.id = $5 AND d.version = $6 AND d.status = 'approved'
-           AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND ${accountAccess}
+           AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND ${accountAccess}
            AND s.platform IN ('facebook', 'instagram') AND b.location_key IS NOT NULL
            AND b.location_type IN ('city', 'region') AND b.location_country_code = b.country_code`,
         [companyId, request.auth.sub, request.studio.role === 'company_admin', ['publisher'],
@@ -253,7 +253,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
        JOIN studio_meta_ads_connections c ON c.company_id = a.company_id AND c.status = 'connected'
          AND (c.expires_at IS NULL OR c.expires_at > now())
        WHERE d.company_id = $1 AND d.id = $5 AND d.status = 'approved'
-         AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND ${accountAccess}
+         AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid' AND d.published_at IS NULL AND ${accountAccess}
        ORDER BY lower(a.name), a.ad_account_id`,
       [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', ['publisher'], request.params.destinationId]
     );
@@ -270,12 +270,12 @@ export function addStudioPaidPromotionRoutes(router, db) {
          AND (c.expires_at IS NULL OR c.expires_at > now())
        JOIN studio_meta_ad_accounts a ON a.company_id = c.company_id
          AND a.ad_account_id = $6 AND a.selected AND a.account_status = 1 AND a.last_seen_at IS NOT NULL
-       WHERE d.company_id = $1 AND d.id = $5 AND d.status = 'approved' AND d.promotion_mode = 'paid'
+       WHERE d.company_id = $1 AND d.id = $5 AND d.status = 'approved' AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid'
          AND d.published_at IS NULL AND ${accountAccess}`,
       [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', ['publisher'],
         request.params.destinationId, request.body.adAccountId]
     );
-    if (!connection) throw notFound('Paid destination, selected ad account, or publisher permission not found');
+    if (!connection) throw notFound('Paid post, selected ad account, or publisher permission not found');
     try {
       const locations = await searchMetaAdsLocations(decryptToken(connection.token_encrypted, request.studio.id), request.body);
       response.setHeader('Cache-Control', 'no-store');
@@ -325,7 +325,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
                      AND a.approved_version = d.version AND a.revoked_at IS NULL) AS current_approval
        FROM studio_post_destinations d
        LEFT JOIN studio_paid_promotion_briefs b ON b.company_id = d.company_id AND b.destination_id = d.id
-       WHERE d.company_id = $1 AND d.id = $5 AND d.promotion_mode = 'paid' AND ${accountAccess}`,
+       WHERE d.company_id = $1 AND d.id = $5 AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid' AND ${accountAccess}`,
       [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', ['editor', 'approver', 'publisher'], request.params.destinationId]
     );
     if (!row) throw notFound('Paid promotion brief not found');
@@ -349,7 +349,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
        JOIN studio_meta_ad_accounts a ON a.company_id = d.company_id AND a.ad_account_id = b.ad_account_id
          AND a.selected AND a.account_status = 1 AND a.last_seen_at IS NOT NULL
        WHERE d.company_id = $1 AND d.id = $2 AND d.version = $3 AND d.status = 'approved'
-         AND d.promotion_mode = 'paid' AND d.published_at IS NULL
+         AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid' AND d.published_at IS NULL
          AND b.location_key IS NOT NULL AND b.location_type IN ('city', 'region')
          AND b.location_country_code = b.country_code
            AND b.currency = a.currency
@@ -414,7 +414,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
       const { rows: [destination] } = await db.query(
         `SELECT d.id FROM studio_post_destinations d
          WHERE d.company_id = $1 AND d.id = $5 AND ${accountAccess}
-           AND d.status = 'approved' AND d.promotion_mode = 'paid'
+           AND d.status = 'approved' AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid'
            AND d.version = $6 AND d.published_at IS NULL`,
         [...target, destinationId, input.version]
       );
@@ -424,8 +424,8 @@ export function addStudioPaidPromotionRoutes(router, db) {
            WHERE d.company_id = $1 AND d.id = $5 AND ${accountAccess}`,
           [...target, destinationId]
         );
-        if (!rows.length) throw notFound('Destination or publisher permission not found');
-        throw new AppError(409, 'studio_destination_state', 'This destination changed or is not selected for paid promotion. Refresh and try again.');
+        if (!rows.length) throw notFound('Post or publisher permission not found');
+        throw new AppError(409, 'studio_destination_state', 'This post changed or is not selected for paid promotion. Refresh and try again.');
       }
     }
     const resolvedLocation = input.locationKey ? await resolveTargetLocation(request.studio.id, input) : null;
@@ -435,7 +435,7 @@ export function addStudioPaidPromotionRoutes(router, db) {
       const { rows: [destination] } = await client.query(
         `SELECT d.id, d.version FROM studio_post_destinations d
          WHERE d.company_id = $1 AND d.id = $5 AND ${accountAccess}
-           AND d.status = 'approved' AND d.promotion_mode = 'paid'
+           AND d.status = 'approved' AND d.ad_delivery IS NULL AND d.promotion_mode = 'paid'
            AND d.version = $6 AND d.published_at IS NULL
          FOR UPDATE OF d`,
         [...target, destinationId, input.version]
@@ -446,8 +446,8 @@ export function addStudioPaidPromotionRoutes(router, db) {
            WHERE d.company_id = $1 AND d.id = $5 AND ${accountAccess}`,
           [...target, destinationId]
         );
-        if (!rows.length) throw notFound('Destination or publisher permission not found');
-        throw new AppError(409, 'studio_destination_state', 'This destination changed or is not selected for paid promotion. Refresh and try again.');
+        if (!rows.length) throw notFound('Post or publisher permission not found');
+        throw new AppError(409, 'studio_destination_state', 'This post changed or is not selected for paid promotion. Refresh and try again.');
       }
       if (resolvedLocation) {
         const { rows: [activeAccount] } = await client.query(

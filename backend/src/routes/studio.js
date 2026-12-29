@@ -73,7 +73,7 @@ export function createStudioRouter(db) {
       canAccessWorkspace: workspace && (organizationAdmin || roles.length > 0 || accountRoles.length > 0),
       canCreate: workspace && (organizationAdmin || roles.includes('editor')),
       canReview: workspace && (organizationAdmin || roles.includes('approver') || accountRoles.includes('approver')),
-      canPublish: workspace && (organizationAdmin || accountRoles.includes('publisher')),
+      canPublish: workspace && (organizationAdmin || accountRoles.includes('publisher') || accountRoles.includes('approver')),
       translationLanguages: studioLanguages,
       translationProviders: canTranslate(request.studio) ? studioTranslationProviders : null
     });

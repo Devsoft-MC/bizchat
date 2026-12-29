@@ -270,7 +270,7 @@ export async function verifyMetaInstagramIdentity(pageToken, pageId, instagramHa
   });
   const linked = page.instagram_business_account;
   if (page.id !== pageId || linked?.username?.toLowerCase() !== instagramHandle.replace(/^@/, '').toLowerCase()) {
-    throw new MetaAdsError('This Facebook Page must be linked to the Instagram account selected for the paid destination.');
+    throw new MetaAdsError('This Facebook Page must be linked to the Instagram account selected for this ad.');
   }
   return checkedId(linked.id);
 }
@@ -345,4 +345,25 @@ export async function readMetaCampaignInsights(token, accountId, { period, after
   }));
   const cursor = paging?.cursors?.after;
   return { campaigns, next: paging?.next && typeof cursor === 'string' && cursor.length <= 2048 && cursor !== after ? cursor : null };
+}
+
+// Only called with IDs returned by the current creation attempt. Keep the campaign off until last.
+export async function activateReviewedReel(token, ids, plan) {
+  const campaign = checkedId(ids.campaign_id);
+  const [sets, ads] = await Promise.all([
+    request(campaign + '/adsets', {token,params:{fields:'id,status,lifetime_budget,end_time'}}),
+    request(campaign + '/ads', {token,params:{fields:'id,status,adset_id'}}),
+  ]);
+  const set = sets.data?.[0];
+  const ad = ads.data?.[0];
+  if (!set || !ad || sets.data.length !== 1 || ads.data.length !== 1 || sets.paging?.next || ads.paging?.next
+    || set.id !== ids.ad_set_id || ad.id !== ids.ad_id || ad.adset_id !== set.id
+    || set.status !== 'PAUSED' || ad.status !== 'PAUSED' || Number(set.lifetime_budget) !== plan.budgetMinor
+    || Math.floor(Date.parse(set.end_time)/1000) !== Math.floor(Date.parse(plan.endsAt)/1000) || Date.parse(plan.endsAt) <= Date.now()) {
+    throw new MetaAdsError('Check campaign contents, budget and dates in Ads Manager.');
+  }
+  for (const id of [ad.id,set.id,campaign]) {
+    const result = await request(checkedId(id), {token,body:{status:'ACTIVE'}});
+    if (result.success !== true) throw new MetaAdsError('Check activation in Ads Manager.');
+  }
 }

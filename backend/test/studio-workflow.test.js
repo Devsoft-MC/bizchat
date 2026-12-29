@@ -505,6 +505,8 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   let refreshed = false;
   let rejectAdSet = false;
   let instagramPilot = false;
+  let reviewing = false;
+  const activationOrder = [];
   let videoReady = false;
   let uploads = 0;
   let minimumBudget = 4000;
@@ -584,7 +586,18 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
         return Response.json({ status: { video_status: videoReady ? 'ready' : 'processing' } });
       case '/v27.0/721/thumbnails':
         return Response.json({ data: [{ uri: 'https://example.com/thumbnail.jpg', is_preferred: true }] });
+      case '/v27.0/711/adsets':
+        return Response.json({data:[{id:'712',status:'PAUSED',lifetime_budget:'4000',end_time:new Date(Date.parse(campaignStart)+86400000).toISOString()}]});
+      case '/v27.0/711/ads':
+        return Response.json({data:[{id:'714',status:'PAUSED',adset_id:'712'}]});
+      case '/v27.0/711':
+      case '/v27.0/712':
       case '/v27.0/714':
+        if (options.method==='POST') {
+          assert.equal(options.body.get('status'),'ACTIVE');
+          activationOrder.push(url.pathname.split('/').pop());
+          return Response.json({success:true});
+        }
         assert.equal(options.method ?? 'GET', 'GET');
         assert.equal(options.headers.Authorization, 'Bearer mock-long-token');
         return Response.json({ id: '714', account_id: '501', configured_status: 'PAUSED',
@@ -605,7 +618,7 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
         assert.equal(options.body.get('start_time'), campaignStart);
         assert.equal(options.body.get('end_time'), instagramPilot ? new Date(Date.parse(campaignStart) + 86_400_000).toISOString() : campaignEnd);
         assert.deepEqual(JSON.parse(options.body.get('targeting')), {
-          geo_locations: { cities: [{ key: '12345', radius: 15, distance_unit: 'kilometer' }] },
+          geo_locations: { cities: reviewing ? [{key:'12345'}] : [{ key: '12345', radius: 15, distance_unit: 'kilometer' }] },
           publisher_platforms: [instagramPilot ? 'instagram' : 'facebook'],
           ...(instagramPilot ? { instagram_positions: ['reels'] } : {}),
         });
@@ -807,6 +820,67 @@ test('Studio workflow against PostgreSQL', { skip: !process.env.STUDIO_TEST_DATA
   await api(admin, 'get', adReviewPath).expect(200, {
     review: { configuredStatus: 'PAUSED', effectiveStatus: 'PENDING_REVIEW', previewUrl: null },
   });
+  reviewing = true;
+  const { deliverNextAd } = await import('../src/lib/studio-ad-delivery.js');
+  const {body:options}=await api(admin,'post','/post-destinations/promotion-options')
+    .send({accountId:second.id, countryCode:'IN',query:'Bengaluru'}).expect(200);
+  const plan={mode:'paid',scheduledAt:campaignStart,location:options.locations[0],query:'Bengaluru',
+    page:facebook.id,account:options.account,currency:options.currency,budgetMinor:options.budgetMinor};
+  const {body:{post:paidSource}}=await upload(reel).expect(201);
+  const {body:{id:paidId}}=await api(admin,'post','/post-destinations')
+    .send({postId:paidSource.id,accountId:second.id,caption:'Draft'}).expect(201);
+  const submitPlan={action:'submit',caption:'Paused Instagram video',plan,version:1};
+  const decide=(who,body)=>api(who,'post',`/post-destinations/${paidId}/review`).send(body);
+  await decide(admin,submitPlan).expect(200);
+  const approvePlan={...submitPlan,action:'approve',version:2,outsideSpecialCategories:true,authorizeMinor:4000};
+  await decide(admin,{...approvePlan,authorizeMinor:3999}).expect(403);
+  await decide(admin,approvePlan).expect(200);
+  await decide(admin,approvePlan).expect(409);
+  await deliverNextAd(db);
+  assert.equal(uploads,2);
+  await db.query('UPDATE studio_post_destinations SET ad_next_at=now() WHERE id=$1',[paidId]);
+  await deliverNextAd(db);
+  await deliverNextAd(db);
+  assert.deepEqual(activationOrder,['714','712','711']);
+  const {rows:[paidResult]}=await db.query('SELECT auto_publish,ad_delivery FROM studio_post_destinations WHERE id=$1',[paidId]);
+  assert.equal(paidResult.auto_publish,false);
+  assert.equal(paidResult.ad_delivery.state,'activated');
+
+  for (const [actor,role] of [[editor,'editor'],[reviewer,'approver']]) {
+    await api(admin,'put',`/social-accounts/${second.id}/members/${actor.id}`).send({role,granted:true}).expect(200);
+  }
+  await db.query("UPDATE studio_social_connections SET provider_config_id='456' WHERE account_id=$1",[second.id]);
+  const {body:{post:organicSource}}=await upload(reel).expect(201);
+  const {body:{id:organicId}}=await api(editor,'post','/post-destinations')
+    .send({postId:organicSource.id,accountId:second.id,caption:'Draft'}).expect(201);
+  const organicDecision=(who,body)=>api(who,'post',`/post-destinations/${organicId}/review`).send(body);
+  const organicPlan={mode:'organic',scheduledAt:campaignStart};
+  await organicDecision(editor,{...submitPlan,plan:organicPlan}).expect(200);
+  await organicDecision(reviewer,approvePlan).expect(403);
+  await organicDecision(reviewer,{action:'approve',version:2,plan:organicPlan,caption:'Revised'}).expect(200);
+  const {rows:[scheduledPost]}=await db.query('SELECT * FROM studio_post_destinations WHERE id=$1',[organicId]);
+  assert.equal(scheduledPost.auto_publish,true);
+  assert.equal(scheduledPost.caption,'Revised');
+  assert.equal(scheduledPost.scheduled_at.toISOString(),campaignStart);
+  assert.equal(scheduledPost.ad_delivery,null);
+  const bothPlan = {...plan, mode:'both'};
+  const {body:{post:combined}} = await api(editor,'post','/posts').field('caption','Combined')
+    .field('destinationBatch', JSON.stringify({submit:true,destinations:[{accountId:second.id,caption:'Combined',plan:bothPlan}]}))
+    .attach('media',reel,{filename:'combined.mp4',contentType:'video/mp4'}).expect(201);
+  const {rows:[both]} = await db.query('SELECT * FROM studio_post_destinations WHERE post_id=$1',[combined.id]);
+  assert.deepEqual(both.review_plan,bothPlan);
+  assert.equal(both.ad_delivery,null);
+  const bothPath = `/post-destinations/${both.id}`;
+  await api(admin,'patch',bothPath).send({action:'approve',version:1}).expect(409);
+  await api(admin,'post',bothPath+'/review').send({...approvePlan,plan:bothPlan,version:1}).expect(200);
+  await deliverNextAd(db);
+  assert.equal(uploads,2);
+  const {rows:[waitingForOrganic]} = await db.query('SELECT * FROM studio_post_destinations WHERE id=$1',[both.id]);
+  assert.equal(waitingForOrganic.auto_publish,true);
+  assert.equal(waitingForOrganic.ad_delivery.state,'queued');
+  await db.query("UPDATE studio_post_destinations SET status='published', published_at=now(),provider_media_id='703',live_url='https://www.instagram.com/reel/example/' WHERE id=$1",[both.id]);
+  await deliverNextAd(db);
+  assert.equal(uploads,3);
   const callsBeforeRefresh = adsMeta.mock.callCount();
   refreshed = true;
   await api(admin, 'post', '/meta-ads/refresh').expect(200, { accountsFound: 1 });

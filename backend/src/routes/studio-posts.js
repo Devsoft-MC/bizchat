@@ -1,3 +1,4 @@
+import { reviewPlan } from '../lib/studio-review.js';
 import express from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
@@ -23,7 +24,7 @@ const draftDestination = "status IN ('draft', 'changes_requested') AND scheduled
 const destinationBatch = z.object({
   destinations: z.array(z.object({
     accountId: z.string().uuid().transform((id) => id.toLowerCase()),
-    caption: z.string().trim().max(2200)
+    plan: reviewPlan.optional(), caption: z.string().trim().max(2200)
   })).min(1).max(10).refine((items) => new Set(items.map(({ accountId }) => accountId)).size === items.length),
   submit: z.boolean(),
   version: postVersion.optional()
@@ -115,21 +116,21 @@ async function saveWithDestinations(db, request, upload) {
   if (id) params.push(id, batch.version);
   const { rows: [result] } = await db.query(
     `WITH targets AS (
-       SELECT a.id, input.caption FROM jsonb_to_recordset($7::jsonb) AS input("accountId" uuid, caption text)
+       SELECT a.id, input.caption, input.plan FROM jsonb_to_recordset($7::jsonb) AS input("accountId" uuid, caption text, plan jsonb)
        JOIN studio_social_accounts a ON a.id = input."accountId" AND a.company_id = $1
        WHERE $9::boolean OR EXISTS (
          SELECT 1 FROM studio_social_account_roles r
          WHERE r.company_id = a.company_id AND r.account_id = a.id AND r.user_id = $2 AND r.role = 'editor'
        )
      ), source AS (${source}), destinations AS (
-       INSERT INTO studio_post_destinations (company_id, post_id, account_id, caption, status)
-       SELECT $1, source.id, targets.id, targets.caption, $8 FROM source CROSS JOIN targets
+       INSERT INTO studio_post_destinations (company_id, post_id, account_id, caption, status, review_plan)
+       SELECT $1, source.id, targets.id, targets.caption, $8, targets.plan FROM source CROSS JOIN targets
      )
      SELECT ${eligible} AS eligible, (SELECT row_to_json(source) FROM source) AS post`,
     params
   );
   if (!result.eligible) throw new AppError(403, 'destination_forbidden', 'You no longer have editor access to every selected account.');
-  if (!result.post) throw new AppError(409, 'studio_post_state', 'This draft changed. Reopen it before saving destination versions.');
+  if (!result.post) throw new AppError(409, 'studio_post_state', 'This draft changed. Reopen it before saving posts for the selected accounts.');
   return result.post;
 }
 

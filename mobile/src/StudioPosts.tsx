@@ -1,10 +1,12 @@
+import StudioPlan, { organicPlan, planProblem } from './StudioPlan';
+import type { ReviewPlan } from './api';
 import * as DocumentPicker from 'expo-document-picker';
 import { createElement, useEffect, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, Eye, ImagePlus } from 'lucide-react-native';
 import {
   addStudioPostDestination, getStudioPosts, getStudioSocialAccounts, loadStudioMedia, previewStudioTranslation, removeStudioDraft, reviewStudioPost,
-  saveStudioPost, studioPlatformLabels, submitStudioPost, type CaptionAlign, type StudioPost, type StudioSocialAccount,
+  saveStudioPost, studioAccountLabel, studioPlatformLabels, type CaptionAlign, type StudioPost, type StudioSocialAccount,
 } from './api';
 import { useTheme } from './theme';
 import StudioClipConversion from './StudioClipConversion';
@@ -58,6 +60,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   const [accountError, setAccountError] = useState('');
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountRevision, setAccountRevision] = useState(0);
+  const [plans,setPlans] = useState<Record<string,ReviewPlan>>({});
   const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
   const [customCaptions, setCustomCaptions] = useState<Record<string, string>>({});
   const [activeAccount, setActiveAccount] = useState('');
@@ -128,6 +131,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
     setTranslation('');
     setError('');
     setSelectedAccounts([]);
+    setPlans({});
     setCustomCaptions({});
     setActiveAccount('');
     setShowEditorPreview(false);
@@ -169,8 +173,10 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   if (editing) {
     const draft = editing === 'new' ? undefined : editing;
     const account = editorAccounts.find(({ id }) => id === activeAccount);
+    const selected = editorAccounts.filter(({ id }) => selectedAccounts.includes(id));
+    const accountNames = selected.map(studioAccountLabel).join(', ');
     const editorCaption = activeAccount ? customCaptions[activeAccount] ?? caption : caption;
-    const captionLabel = account ? `Caption for @${account.handle}` : 'Post caption';
+    const captionLabel = account ? `Caption for ${studioAccountLabel(account)}` : 'Post caption';
     const mediaName = file?.name || draft?.media_name;
     const cannotSave = pending || !mediaName || Boolean(selectedAccounts.length && (accountsLoading || accountError));
     function changeCaption(value: string) {
@@ -190,15 +196,19 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
     }
     function save(submit: boolean) {
       void run(async () => {
+        for (const id of selectedAccounts) {
+          const problem = planProblem(plans[id] ?? organicPlan, Boolean(videoSource && editorAccounts.find(a=>a.id===id)?.platform==='instagram'));
+          if (problem) throw new Error(problem);
+        }
         const destinationBatch = selectedAccounts.length ? {
-          destinations: selectedAccounts.map((accountId) => ({ accountId, caption: customCaptions[accountId] ?? caption })),
+          destinations: selectedAccounts.map((accountId) => ({ accountId, plan: plans[accountId] ?? organicPlan, caption: customCaptions[accountId] ?? caption })),
           submit, version: draft?.cursor_time,
         } : undefined;
         const { post } = await saveStudioPost(token, caption, align, file, draft?.id, destinationBatch);
         updatePost(destinationBatch ? { ...post, draft_destinations_only: !submit } : post);
         edit(null);
         if (destinationBatch) onDestinationAdded();
-        setNotice(submit ? 'Destination versions submitted for review.' : destinationBatch ? 'Destination drafts saved. Use “Submit destination” on each card below.' : 'Draft saved.');
+        setNotice(submit ? `Submitted for review · ${accountNames}` : destinationBatch ? `Drafts saved · ${accountNames}` : 'Draft saved.');
       });
     }
     const mediaPreview = (
@@ -221,7 +231,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
           </Pressable>
           <View style={styles.editorHeading}>
             <Text accessibilityRole="header" style={[styles.editorTitle, { color: theme.text }]}>{draft ? 'Edit draft' : 'New post'}</Text>
-            <Text style={{ color: theme.muted }}>{selectedAccounts.length} {selectedAccounts.length === 1 ? 'destination' : 'destinations'}</Text>
+            <Text style={{ color: theme.muted }}>{selectedAccounts.length === 1 ? studioPlatformLabels[selected[0]?.platform] : `${selectedAccounts.length} accounts`}</Text>
           </View>
           {!wideEditor ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showEditorPreview }}
             accessibilityLabel={showEditorPreview ? 'Hide post preview' : 'Show post preview'} onPress={() => setShowEditorPreview(!showEditorPreview)} style={styles.iconButton}>
@@ -245,7 +255,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
               }))}
             </View>
             <View style={card}>
-              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Target destinations</Text>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Where to post</Text>
               {accountsLoading ? <Text style={{ color: theme.muted }}>Loading social accounts…</Text> : null}
               {accountError ? <>
                 <Text accessibilityRole="alert" style={{ color: theme.text }}>{accountError}</Text>
@@ -265,14 +275,20 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                   </View>
                 </Pressable>;
               })}
-              {selectedAccounts.length ? <Text style={{ color: theme.muted }}>Save destination drafts to continue later. Use Submit destination on each destination card when it is ready for review.</Text> : null}
+              {selected.map(a=>
+                <View key={a.id} style={{gap:8}}>
+                  <Text style={{color:theme.text,fontWeight:'600'}}>{studioAccountLabel(a)}</Text>
+                  <StudioPlan token={token} accountId={a.id} reel={Boolean(videoSource && a.platform==='instagram')}
+                    plan={plans[a.id] ?? organicPlan} disabled={pending}
+                    change={plan=>setPlans(prev=>({...prev,[a.id]:plan}))} />
+                </View>)}
               {videoSource && editorAccounts.some(({ id, platform }) => platform === 'instagram' && selectedAccounts.includes(id))
                 ? <Text style={{ color: theme.muted }}>Studio will prepare this video as an Instagram Reel after submission.</Text> : null}
             </View>
             <View style={card}>
-              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{selectedAccounts.length ? 'Adapt by destination' : 'Caption'}</Text>
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{selectedAccounts.length ? 'Captions by account' : 'Caption'}</Text>
               {selectedAccounts.length ? <View style={styles.actions}>
-                {[{ id: '', label: 'Shared caption' }, ...editorAccounts.filter(({ id }) => selectedAccounts.includes(id)).map(({ id, handle }) => ({ id, label: `@${handle}` }))].map(({ id, label }) => (
+                {[{ id: '', label: 'Shared caption' }, ...selected.map(a => ({ id: a.id, label: studioAccountLabel(a) }))].map(({ id, label }) => (
                   <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: activeAccount === id }} onPress={() => { setActiveAccount(id); setTranslation(''); }}
                     disabled={pending} style={[styles.button, { borderColor: activeAccount === id ? theme.accent : theme.border, backgroundColor: activeAccount === id ? theme.surfaceAlt : theme.surface }]}>
                     <Text style={{ color: theme.text }}>{label}</Text>
@@ -319,7 +335,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
               {action('Keep draft', () => setConfirmRemoval(null))}
             </View>
           </View> : null}
-          {action(selectedAccounts.length ? 'Save destination drafts' : 'Save draft', () => save(false), cannotSave, !selectedAccounts.length)}
+          {action(selectedAccounts.length > 1 ? 'Save drafts' : 'Save draft', () => save(false), cannotSave, !selectedAccounts.length)}
           {selectedAccounts.length ? action('Submit for review', () => save(true), cannotSave, true) : null}
         </View>
       </View>
@@ -329,7 +345,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
   return (
     <View style={card}>
       <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{reviewOnly ? 'Posts awaiting review' : 'Studio posts'}</Text>
-      {!reviewOnly ? <Text style={{ color: theme.muted }}>Create a draft with a photo or video, then add a version for each social account you want to publish to.</Text> : null}
+      {!reviewOnly ? <Text style={{ color: theme.muted }}>Choose a photo or video, select accounts, and submit your posting plan for review.</Text> : null}
       <View style={styles.actions}>
         {canEdit && !editing ? action('Create post', () => edit('new')) : null}
         {action('Refresh posts', () => void run(() => loadPage()))}
@@ -343,27 +359,23 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
         const removable = editable || (ownsDraft && post.status === 'draft' && post.destination_mode && post.draft_destinations_only);
         return (
           <View key={post.id} style={card}>
-            <Text style={[styles.title, { color: theme.text }]}>{post.media_name} · {post.destination_mode ? 'Source for destination versions' : statusLabels[post.status]}</Text>
+            <Text style={[styles.title, { color: theme.text }]}>{post.media_name} · {post.destination_mode ? 'Shared media' : statusLabels[post.status]}</Text>
             {post.caption ? <Text selectable style={{ color: theme.text, textAlign: post.caption_align }}>{post.caption}</Text> : null}
             {post.review_note ? <Text selectable style={{ color: theme.muted }}>Review note: {post.review_note}</Text> : null}
             {preview === post.id ? <StudioMedia key={post.cursor_time} token={token} post={post} /> : null}
             <View style={styles.actions}>
               {action(preview === post.id ? 'Hide preview' : 'Preview media', () => setPreview(preview === post.id ? null : post.id))}
-              {editable ? action('Edit', () => edit(post), pending || Boolean(editing)) : null}
+              {editable ? action('Edit & choose accounts', () => edit(post), pending || Boolean(editing)) : null}
               {ownsDraft && post.status === 'draft'
-                ? action(post.destination_mode ? 'View destination drafts' : 'Add destination', () => post.destination_mode
+                ? action(post.destination_mode ? 'View posts by account' : 'Choose social account', () => post.destination_mode
                   ? onDestinationAdded()
                   : void chooseDestination(post), pending || Boolean(editing))
                 : null}
-              {editable ? action('Submit for review', () => void run(async () => {
-                updatePost((await submitStudioPost(token, post.id)).post);
-                setNotice('Post submitted for review.');
-              }), pending || Boolean(editing)) : null}
               {canReview && post.status === 'in_review' && review !== post.id ? action('Review post', () => { setPreview(post.id); setReview(post.id); setNote(''); }) : null}
               {removable && confirmRemoval !== post.id ? action('Remove draft', () => setConfirmRemoval(post.id)) : null}
             </View>
             {removable && confirmRemoval === post.id ? <>
-              <Text style={{ color: theme.text }}>Remove this draft and its draft versions from Studio?</Text>
+              <Text style={{ color: theme.text }}>Remove this draft and all related account drafts from Studio?</Text>
               <View style={styles.actions}>
                 {action('Confirm removal', () => removeDraft(post))}
                 {action('Keep draft', () => setConfirmRemoval(null))}
@@ -371,7 +383,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
             </> : null}
             {choosing === post.id ? (
               <View style={card}>
-                <Text style={{ color: theme.muted }}>Choose an account. Adding a destination fixes the shared source media for review.</Text>
+                <Text style={{ color: theme.muted }}>Choose a social account. Once selected, the media is locked for review.</Text>
                 {!targets.length ? <Text style={{ color: theme.muted }}>You have no editable social accounts.</Text> : null}
                 {targets.map((account) => (
                   <View key={account.id}>
@@ -379,7 +391,7 @@ export default function StudioPosts({ token, userId, companyAdmin, canEdit, canR
                       await addStudioPostDestination(token, post.id, account.id, post.caption);
                       updatePost({ ...post, destination_mode: true, draft_destinations_only: !post.destination_mode || post.draft_destinations_only });
                       onDestinationAdded();
-                      setNotice(`Destination draft added for @${account.handle}.`);
+                      setNotice(`Draft added for ${studioAccountLabel(account)}.`);
                     }))}
                   </View>
                 ))}

@@ -250,6 +250,9 @@ export const studioPlatformLabels = {
   instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', linkedin: 'LinkedIn', tiktok: 'TikTok', x: 'X',
 } as const;
 export type StudioPlatform = keyof typeof studioPlatformLabels;
+export function studioAccountLabel({ platform, handle }: { platform: StudioPlatform; handle: string }) {
+  return `${studioPlatformLabels[platform]} · @${handle.replace(/^@/, '')}`;
+}
 export type StudioPublishingPlatform = 'instagram' | 'facebook';
 export type StudioSocialAccount = {
   id: string;
@@ -406,7 +409,25 @@ export type StudioPost = {
   draft_destinations_only?: boolean;
 };
 
+export type ReviewPlan = {
+  mode: 'organic' | 'paid' | 'both'; scheduledAt: string | null;
+  account?: string; page?: string; budgetMinor?: number; currency?: string;
+  location?: StudioMetaAdsLocation; query?: string;
+};
+export function promotionOptions(token: string, accountId: string, countryCode: string, query: string) {
+  return apiRequest<{ pages: {id:string;name:string}[]; account:string; budgetMinor:number; currency:string; locations:StudioMetaAdsLocation[] }>(
+    '/studio/post-destinations/promotion-options', { method:'POST',body:JSON.stringify({accountId,countryCode,query}) },token);
+}
+export function decideDestination(token:string, item:StudioPostDestination, action:'submit'|'approve', caption:string, plan:ReviewPlan, manual=false) {
+  return apiRequest<{id:string}>(`/studio/post-destinations/${item.id}/review`, {
+    method:'POST',body:JSON.stringify({action,caption,version:item.version,plan,manual:manual||undefined,
+      ...(action==='approve' && plan.mode!=='organic' ? {authorizeMinor:plan.budgetMinor,outsideSpecialCategories:true} : {})}),
+  },token);
+}
+
 export type StudioPostDestination = {
+  review_plan?: ReviewPlan | null;
+  ad_delivery?: {state:string;campaign_id?:string;endsAt?:string} | null;
   caption_align?: CaptionAlign;
   id: string;
   post_id: string;
@@ -511,9 +532,27 @@ export function updateStudioPostDestination(token: string, destination: StudioPo
   }, token);
 }
 
-export function getStudioPaidPromotionBrief(token: string, destinationId: string) {
-  return apiRequest<{ brief: StudioPaidPromotionBrief | null; version: number; approval: StudioPaidPromotionApproval | null }>(
+export async function getStudioPaidPromotionBrief(token: string, destinationId: string) {
+  const { approval, ...result } = await apiRequest<{
+    brief: StudioPaidPromotionBrief | null;
+    version: number;
+    approval: {
+      id: string;
+      approvedBy: string | null;
+      approvedAt: string;
+      approvedVersion: number;
+      snapshot: StudioPaidPromotionApproval['snapshot'];
+    } | null;
+  }>(
     `/studio/post-destinations/${destinationId}/paid-promotion`, {}, token);
+  const currentApproval: StudioPaidPromotionApproval | null = approval && {
+    id: approval.id,
+    approved_by: approval.approvedBy,
+    approved_at: approval.approvedAt,
+    approved_version: approval.approvedVersion,
+    snapshot: approval.snapshot,
+  };
+  return { ...result, approval: currentApproval };
 }
 
 export function getStudioPaidAudienceEstimate(token: string, destinationId: string, version: number) {
@@ -608,7 +647,7 @@ export async function loadStudioDestinationMedia(token: string, destination: Stu
   const response = await fetch(`${API_URL}/studio/post-destinations/${destination.id}/media`, {
     headers: { Authorization: `Bearer ${token}` }, signal,
   });
-  if (!response.ok) throw new ApiError('Unable to load this destination’s media.', response.status);
+  if (!response.ok) throw new ApiError(`Unable to load media for ${studioAccountLabel(destination)}.`, response.status);
   return response.blob();
 }
 
@@ -632,7 +671,7 @@ export function getStudioPosts(token: string, before?: StudioPost, view?: 'creat
 }
 
 export async function saveStudioPost(token: string, caption: string, align: CaptionAlign, file?: File, id?: string, destinationBatch?: {
-  destinations: { accountId: string; caption: string }[];
+  destinations: { accountId: string; caption: string; plan?: ReviewPlan }[];
   submit: boolean;
   version?: string;
 }) {

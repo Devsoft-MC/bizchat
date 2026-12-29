@@ -6,7 +6,8 @@ const mobileNumber = process.env.BIZCHAT_ADMIN_MOBILE || '9995764088';
 const companyName = process.env.BIZCHAT_COMPANY_NAME || 'Jaab Family';
 const previewCompanyName = process.env.BIZCHAT_PREVIEW_COMPANY_NAME;
 const mockAdmin = process.env.BIZCHAT_VISUAL_ADMIN === '1';
-const mockStudioHome = process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
+const mockReview = process.env.BIZCHAT_VISUAL_REVIEW === '1';
+const mockStudioHome = mockReview || process.env.BIZCHAT_VISUAL_STUDIO_HOME === '1';
 const mockPaidPromotion = Boolean(process.env.BIZCHAT_PAID_PROMOTION_PREVIEW);
 const mockStudio = process.env.BIZCHAT_VISUAL_STUDIO === '1' || mockStudioHome || mockPaidPromotion;
 const mockCompanySwitch = process.env.BIZCHAT_VISUAL_COMPANY_SWITCH === '1';
@@ -61,6 +62,11 @@ try {
       grants: [{ userId: user.id, role: 'publisher' }] };
     studioDestination = { ...studioAccount, id: 'test-destination', post_id: 'test-post', account_id: studioAccount.id, caption: 'Preview caption',
       status: 'approved', version: 1, media_name: 'preview.png', scheduled_at: null, published_at: null };
+    if (mockReview) Object.assign(studioDestination, {
+      status: 'in_review', can_approve: true, can_auto_publish: true, media_type: 'video/mp4', media_name: 'reel.mp4',
+      review_plan: { mode: 'paid', scheduledAt: null, account: '501', page: 'demo', currency: 'INR',
+        budgetMinor: 9339, query: 'Kochi', location: { name: 'Kochi', region: 'Kerala', countryName: 'India', countryCode: 'IN', type: 'city', key: '123' } },
+    });
     if (mockPaidPromotion) studioDestination.promotion_mode = 'organic';
     const studioDraft = { id: 'removable-draft', created_by: user.id, status: 'draft', caption: 'Draft preview',
       media_name: 'draft-preview.png', media_type: 'image/png', cursor_time: new Date().toISOString() };
@@ -122,8 +128,15 @@ try {
           await route.fulfill({ status: 204 });
           return;
         }
+        if (mockReview && path.endsWith('/review') && method === 'POST') {
+          const body = route.request().postDataJSON();
+          if (body.action !== 'approve' || body.authorizeMinor !== 9339 || !body.outsideSpecialCategories ||
+              !body.plan.scheduledAt || body.caption !== 'Reviewed Reel') throw new Error('Unexpected review decision');
+          Object.assign(studioDestination, { status: 'approved', version: 2, scheduled_at: body.plan.scheduledAt });
+          return route.fulfill({ json: { id: studioDestination.id } });
+        }
         const data = {
-          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: false,
+          '/api/studio': { company: { ...company, enabled: true }, userId: user.id, roles: mockStudioHome ? ['editor', 'approver'] : [], canManageMembers: mockReview,
             canManageCompanies: false, canAccessWorkspace: true, canCreate: mockStudioHome, canReview: mockStudioHome, canPublish: true,
             translationProviders: mockStudio ? { openai: false, mayura: false } : null, translationLanguages: {} },
           '/api/studio/posts': { posts: mockInstagram && !removedStudioDraft ? [studioDraft] : [], hasMore: false },
@@ -278,7 +291,7 @@ try {
     await page.getByText('Studio is preparing the Reel. It will publish once the video is ready and the scheduled time has arrived.', { exact: true }).waitFor();
     if (process.env.BIZCHAT_REEL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_REEL_PREVIEW, fullPage: true });
     Object.assign(studioDestination, { reel_preparation: 'ready' });
-    await button('Refresh destinations').click();
+    await button('Refresh posts').click();
     await page.getByText('Studio is preparing the Reel.', { exact: false }).waitFor({ state: 'hidden' });
     await button('Cancel schedule').click();
     await button('Social accounts').click();
@@ -292,7 +305,7 @@ try {
     await page.getByText('0 accounts', { exact: true }).waitFor();
     if (!removedStudioAccount) throw new Error('Account removal did not reach the API');
     await button('My drafts').click();
-    await button('Edit').click();
+    await button('Edit & choose accounts').click();
     await button('Remove draft').click();
     if (process.env.BIZCHAT_DRAFT_REMOVAL_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_DRAFT_REMOVAL_PREVIEW, fullPage: true });
     await button('Keep draft').click();
@@ -303,6 +316,21 @@ try {
     if (!removedStudioDraft) throw new Error('Draft removal did not reach the API');
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Instagram callback, scheduling, cancellation, account removal and draft removal passed.');
+  } else if (mockReview) {
+    page.setDefaultTimeout(7000);
+    await page.getByRole('button', {name: /1 Pending approvals/}).click();
+    await page.getByRole('button', {name: 'Open review for reel.mp4'}).click();
+    await page.getByLabel('Post caption', {exact: true}).fill('Reviewed Reel');
+    await page.getByRole('button', {name: 'Schedule', exact: true}).click();
+    const approve = page.getByRole('button', {name: /Approve & Schedule on Instagram.*93.39/});
+    if (await approve.isEnabled()) throw new Error('Paid approval must require the category confirmation');
+    await page.getByRole('checkbox', {name: /outside Meta/}).click();
+    await approve.scrollIntoViewIfNeeded();
+    await page.screenshot({path: '/tmp/bizchat-phase1-review.png'});
+    await approve.click();
+    await approve.waitFor({state:'detached'});
+    if (studioDestination.status !== 'approved') throw new Error('No review request');
+    console.log('Paid review and scheduling passed');
   } else if (mockStudioHome) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     page.setDefaultTimeout(10_000);
@@ -444,7 +472,7 @@ try {
     await button('Posts').click();
     await createPosts;
     await page.getByText('No Studio posts yet.', { exact: true }).waitFor();
-    await page.getByText('No destinations in this view.', { exact: true }).waitFor();
+    await page.getByText('No posts in this view.', { exact: true }).waitFor();
     if (process.env.BIZCHAT_CREATE_PREVIEW) await page.screenshot({ path: process.env.BIZCHAT_CREATE_PREVIEW, fullPage: true });
     if (browserErrors.length) throw new Error(browserErrors.join('\n'));
     console.log('Studio manual posting and publication history passed.');

@@ -1,3 +1,5 @@
+import { checkPaidReel, reviewPlan, promotionAccess, verifyPlan } from '../lib/studio-review.js';
+import { searchMetaAdsLocations } from '../lib/meta-ads.js';
 import { z } from 'zod';
 import { asyncHandler } from '../lib/async-handler.js';
 import { AppError, notFound } from '../lib/errors.js';
@@ -65,7 +67,7 @@ const actions = {
 
 const permission = `($4::boolean OR EXISTS (
   SELECT 1 FROM studio_social_account_roles r
-  WHERE r.company_id = d.company_id AND r.account_id = d.account_id AND r.user_id = $3 AND r.role = $5
+  WHERE r.company_id = d.company_id AND r.account_id = d.account_id AND r.user_id = $3 AND (r.role = $5 OR ($5='publisher' AND r.role='approver' AND d.review_plan IS NOT NULL))
 ))`;
 const canRead = `($3::boolean OR EXISTS (
   SELECT 1 FROM studio_social_account_roles r
@@ -84,14 +86,14 @@ function requireEnabledStudio(request, _response, next) {
 
 export function addStudioPostDestinationRoutes(router, db) {
   // Validate the media and connection before a publisher can save an automatic schedule.
-  async function checkAutoPublish(target, column, ids) {
+  async function checkAutoPublish(target, column, ids, reviewing = false, revisedCaption) {
     const { rows } = await db.query(
       `SELECT d.post_id, d.caption, p.media_type, a.platform, d.publish_sent_at, (r.media IS NOT NULL) AS reel_ready,
               r.error AS reel_error, ${connected} AS connected
        FROM studio_post_destinations d JOIN studio_posts p ON p.company_id = d.company_id AND p.id = d.post_id
        JOIN studio_social_accounts a ON a.company_id = d.company_id AND a.id = d.account_id
        LEFT JOIN studio_reel_preparations r ON r.company_id = p.company_id AND r.post_id = p.id
-       WHERE d.company_id = $1 AND d.${column} = $2 AND ${permission} AND d.status = 'approved'
+       WHERE d.company_id = $1 AND d.${column} = $2 AND ${permission} AND d.status = '${reviewing ? "in_review" : "approved"}'
          AND ($6::uuid[] IS NULL OR d.id = ANY($6::uuid[]))`,
       [...target, ids]
     );
@@ -123,7 +125,7 @@ export function addStudioPostDestinationRoutes(router, db) {
             throw new AppError(400, 'instagram_rejected', error.message);
           }
         }
-        const problem = await instagramProblem({ caption: copy, mediaType, media });
+        const problem = await instagramProblem({ caption: revisedCaption ?? copy, mediaType, media });
         if (problem) throw new AppError(400, 'instagram_rejected', problem);
       } else {
         if (mediaType === 'video/mp4') throw new AppError(400, 'facebook_rejected', 'Facebook automatic posting currently supports photos. Post videos manually.');
@@ -138,9 +140,77 @@ export function addStudioPostDestinationRoutes(router, db) {
     next();
   });
 
+  router.post('/post-destinations/promotion-options', validate(z.object({
+    accountId: z.string().uuid(), countryCode: z.string().regex(/^[A-Z]{2}$/),
+    query: z.string().trim().min(2).max(80),
+  })), asyncHandler(async (request, response) => {
+    const {accountId, countryCode, query} = request.body;
+    const company = request.studio.id;
+    if (request.studio.role !== 'company_admin') {
+      const {rowCount} = await db.query(`SELECT 1 FROM studio_social_account_roles WHERE company_id=$1
+        AND account_id=$2 AND user_id=$3 AND role IN ('editor','approver')`, [company,accountId,request.auth.sub]);
+      if (!rowCount) throw notFound('Account unavailable');
+    }
+    const {rows, token, minimum} = await promotionAccess(db,company,accountId);
+    const locations = await searchMetaAdsLocations(token,{countryCode,query});
+    response.json({locations, account:rows[0].ad_account_id, currency:rows[0].currency, budgetMinor:minimum,
+      pages:rows.map(row=>({id:row.page,name:row.display_name}))});
+  }));
+
+  const decision = z.object({
+    action:z.enum(['submit','approve']), version, caption, plan:reviewPlan,
+    manual:z.literal(true).optional(), authorizeMinor:z.number().int().positive().optional(), outsideSpecialCategories:z.literal(true).optional(),
+  }).strict();
+  router.post('/post-destinations/:destinationId/review', validate(destinationParams,'params'), validate(decision),
+    asyncHandler(async (request,response)=>{
+      const {action,version,caption,plan,authorizeMinor,outsideSpecialCategories} = request.body;
+      const approving = action==='approve';
+      const admin = request.studio.role==='company_admin';
+      const paid = plan.mode!=='organic';
+      const organic = plan.mode!=='paid';
+      const target = [request.studio.id,request.params.destinationId,request.auth.sub,admin,approving?'approver':'editor'];
+      const condition = `d.company_id=$1 AND d.id=$2 AND ${permission} AND d.version=$6 AND d.ad_delivery IS NULL
+        AND d.status IN (${approving ? "'in_review'" : "'draft','changes_requested'"})`;
+      const {rows:[item]} = await db.query(`SELECT d.post_id,d.account_id,a.platform,p.media_type
+        FROM studio_post_destinations d JOIN studio_posts p ON p.id=d.post_id
+        JOIN studio_social_accounts a ON a.id=d.account_id WHERE ${condition}`,[...target,version]);
+      const changed = new AppError(409,'review_changed','Refresh the post and check your account permissions.');
+      if (!item) throw changed;
+      if (plan.scheduledAt && Date.parse(plan.scheduledAt)<=Date.now())
+        throw new AppError(400,'past_schedule','Choose a future time or publish now.');
+      if (paid && (item.platform!=='instagram'||item.media_type!=='video/mp4'))
+        throw new AppError(400,'unsupported_ad','Automatic promotion requires an Instagram Reel.');
+      let identity;
+      if (approving && paid) {
+        if (!admin || authorizeMinor!==plan.budgetMinor || !outsideSpecialCategories)
+          throw new AppError(403,'spend_required','An administrator must authorize this exact budget and confirm the ad category.');
+        const { rows: [source] } = await db.query('SELECT media FROM studio_posts WHERE company_id=$1 AND id=$2', [target[0], item.post_id]);
+        if (!source) throw changed;
+        checkPaidReel(source.media);
+        const { actor, pageId } = await verifyPlan(db,target[0],item.account_id,plan);
+        identity = { actor, pageId };
+      }
+      const manual = request.body.manual === true;
+      if (manual && (paid || !approving || plan.scheduledAt)) throw new AppError(400,'manual_post','Manual approval requires an unscheduled organic post.');
+      if (approving && organic && !manual) await checkAutoPublish(target,'id',null,true,caption);
+      const {rows:[result]} = await db.query(`UPDATE studio_post_destinations d SET
+        caption=$7,review_plan=$8,version=version+1,updated_at=clock_timestamp(),review_note=NULL,
+        status=${approving?"'approved'":"'in_review'"},reviewed_by=${approving?'$3':'NULL'},
+        promotion_mode=${organic?"'organic'":"'paid'"},
+        scheduled_at=CASE WHEN $9 THEN COALESCE($10::timestamptz,now()) END,
+        scheduled_by=CASE WHEN $9 THEN $3 END,auto_publish=$9 AND $11,
+        ad_delivery=CASE WHEN $12 THEN jsonb_build_object('state','queued','authorizedAt',now(),
+          'authorizedBy',$3::uuid,'authorizedMinor',$13::bigint,'outsideSpecialCategories',true,'identity',$14::jsonb) END,
+        ad_next_at=CASE WHEN $12 THEN now() END
+        WHERE ${condition} AND ($10::timestamptz IS NULL OR $10>now()) RETURNING id`,
+        [...target,version,caption,plan,approving&&!manual,plan.scheduledAt,organic,approving&&paid,authorizeMinor??null,identity??null]);
+      if (!result) throw changed;
+      response.json(result);
+    }));
+
   router.get('/post-destinations', asyncHandler(async (request, response) => {
     const { rows } = await db.query(
-      `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url, d.promotion_mode,
+      `SELECT d.id, d.post_id, d.account_id, d.caption, d.status, d.version, d.review_note, d.live_url, d.promotion_mode, d.review_plan, d.ad_delivery,
               d.scheduled_at, d.published_at, d.auto_publish, d.publish_state, d.publish_error, d.publish_next_at,
               (d.publish_container_id IS NOT NULL) AS media_prepared, (d.publish_sent_at IS NOT NULL) AS publish_sent,
               CASE WHEN a.platform = 'instagram' AND p.media_type = 'video/mp4' THEN
@@ -192,7 +262,7 @@ export function addStudioPostDestinationRoutes(router, db) {
        SELECT (SELECT id FROM inserted) AS id, EXISTS (SELECT 1 FROM source) AS eligible`,
       [request.studio.id, accountId, request.auth.sub, request.studio.role === 'company_admin', postId, copy]
     );
-    if (!rows[0].eligible) throw notFound('Draft or editable destination account not found');
+    if (!rows[0].eligible) throw notFound('Draft or editable social account not found');
     if (!rows[0].id) throw new AppError(409, 'destination_exists', 'This draft already has a version for that account');
     response.status(201).json({ id: rows[0].id });
   }));
@@ -205,7 +275,7 @@ export function addStudioPostDestinationRoutes(router, db) {
        WHERE d.company_id = $1 AND d.id = $4 AND ${canRead}`,
       [request.studio.id, request.auth.sub, request.studio.role === 'company_admin', request.params.destinationId]
     );
-    if (!post) throw notFound('Destination media not found');
+    if (!post) throw notFound('Post media not found');
     response.type(post.media_type).send(post.media);
   }));
 
@@ -224,7 +294,7 @@ export function addStudioPostDestinationRoutes(router, db) {
          JOIN jsonb_to_recordset($6::jsonb) AS target(id uuid, version integer)
            ON d.id = target.id AND d.version = target.version
          WHERE d.company_id = $1 AND d.post_id = $2 AND ${permission}
-           AND d.status = ANY($7::text[]) AND ${config.condition ?? 'TRUE'}
+           AND d.status = ANY($7::text[]) AND d.ad_delivery IS NULL AND ${['approve','submit','set_promotion_mode'].includes(action) ? 'd.review_plan IS NULL' : 'TRUE'} AND ${config.condition ?? 'TRUE'}
          ORDER BY d.id FOR UPDATE OF d
        )
        UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
@@ -233,7 +303,7 @@ export function addStudioPostDestinationRoutes(router, db) {
        RETURNING d.id`,
       params
     );
-    if (!rows.length) throw new AppError(409, 'studio_destination_state', 'One or more destinations changed or are unavailable. Refresh and try again.');
+    if (!rows.length) throw new AppError(409, 'studio_destination_state', 'One or more posts changed or are unavailable. Refresh and try again.');
     response.json({ ids: rows.map(({ id }) => id) });
   }));
 
@@ -249,7 +319,7 @@ export function addStudioPostDestinationRoutes(router, db) {
     const { rows: [destination] } = await db.query(
       `UPDATE studio_post_destinations d SET ${config.changes}, version = version + 1, updated_at = clock_timestamp()
        WHERE d.company_id = $1 AND d.id = $2 AND ${permission} AND d.version = $6 AND d.status = ANY($7::text[])
-         AND ${config.condition ?? 'TRUE'}
+         AND d.ad_delivery IS NULL AND ${['approve','submit','set_promotion_mode'].includes(action) ? 'd.review_plan IS NULL' : 'TRUE'} AND ${config.condition ?? 'TRUE'}
        RETURNING d.id`,
       values
     );
@@ -257,7 +327,7 @@ export function addStudioPostDestinationRoutes(router, db) {
     const { rows } = await db.query(
       `SELECT d.id FROM studio_post_destinations d WHERE d.company_id = $1 AND d.id = $2 AND ${permission}`, target
     );
-    if (!rows.length) throw notFound('Destination or account permission not found');
-    throw new AppError(409, 'studio_destination_state', 'This destination changed. Refresh and try again.');
+    if (!rows.length) throw notFound('Post or account permission not found');
+    throw new AppError(409, 'studio_destination_state', 'This post changed. Refresh and try again.');
   }));
 }
